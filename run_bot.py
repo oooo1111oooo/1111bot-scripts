@@ -106,7 +106,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.2.4"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.2.5"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -5815,10 +5815,12 @@ async def gd_stop_cmd(u, c, M):
 
 FNG_DAYS = 28                    # v20.2.4（1111 2026-12-03）：7 天改 28 天
 FNG_URL = f"https://api.alternative.me/fng/?limit={FNG_DAYS}"      # v9.7：Crypto Fear & Greed Index（alternative.me，免費、不用 key，每天 08:00 台灣時間更新）
-# v20.2.4（1111 2026-12-03）：美債殖利率 10 年、30 年（美國財政部每天收盤的公債殖利率，從 FRED 讀，免費、不用 key；美國收盤後隔天才有）
-UST_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}&cosd={d0}"
-UST_IDS = ("DGS10", "DGS30")
-UST_CACHE = {"t": 0.0, "v": None}   # 1 小時查一次就好（一天才更新一次）
+# v20.2.4（1111 2026-12-03）：美債殖利率 10 年、30 年。
+# v20.2.5：VPS 連不到 FRED（ReadTimeout，curl 0.3 秒就斷）、美國財政部 XML／CSV 回 404 → 改 Yahoo 的 ^TNX（10 年）、^TYX（30 年）每天收盤
+#   （Cboe 指數＝最新一期 10／30 年公債殖利率；2026-12-03 VPS 測過 Yahoo、CNBC 通，CNBC 沒有歷史）。免費、不用 key。
+UST_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=3mo&interval=1d"
+UST_IDS = ("%5ETNX", "%5ETYX")       # ^TNX、^TYX
+UST_CACHE = {"t": 0.0, "v": None}   # 1 小時查一次就好（一天才更新一次）；查不到就用上一次查到的（3 天內）
 FNG_ZH = {"Extreme Fear": ("😱", "極度恐懼"), "Fear": ("😨", "恐懼"), "Neutral": ("😐", "中性"),
           "Greed": ("😊", "貪婪"), "Extreme Greed": ("🤑", "極度貪婪")}
 WEEK_ZH = "一二三四五六日"
@@ -5833,28 +5835,44 @@ async def fng_fetch():
         raise ValueError("no data")
     return rows
 
+def ust_parse(js) -> dict:
+    """v20.2.5：Yahoo chart → {美國日期: 殖利率%}。今天美國還在交易＝那一根還不是收盤，不算；沒有收盤價（假日）不算。"""
+    j = js["chart"]["result"][0]
+    meta = j.get("meta") or {}
+    off = int(meta.get("gmtoffset") or 0)
+    reg = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
+    live = datetime.fromtimestamp(reg["start"] + off, timezone.utc).date() if reg.get("start") and time.time() < (reg.get("end") or 0) else None
+    out = {}
+    for t, c in zip(j.get("timestamp") or [], ((j.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []):
+        if c is None:
+            continue
+        d = datetime.fromtimestamp(t + off, timezone.utc).date()
+        if d == live:
+            continue
+        out[d] = c / 10 if c > 20 else c                   # 以防 Cboe 的 ×10 寫法（43.9＝4.39%）
+    return out
+
+
 async def ust_fetch():
-    """v20.2.4：美債 10 年、30 年殖利率（FRED 的 DGS10、DGS30＝美國財政部每天收盤的公債殖利率）。
-    回傳 {美國日期: (10年, 30年)}（只有兩個都有數字的交易日）；1 小時內用上次查的。"""
+    """v20.2.4：美債 10 年、30 年殖利率。v20.2.5：從 Yahoo（^TNX、^TYX）讀每天收盤。
+    回傳 {美國日期: (10年, 30年)}（只有兩個都有數字的交易日）；1 小時內用上次查的；查不到就用上一次查到的（3 天內）。"""
     now = time.time()
     if UST_CACHE["v"] and now - UST_CACHE["t"] < 3600:
         return UST_CACHE["v"]
-    d0 = (datetime.now(TZ8) - timedelta(days=FNG_DAYS + 20)).strftime("%Y-%m-%d")
-    col = {}
-    for sid in UST_IDS:
-        r = await HTTP.get(UST_URL.format(sid=sid, d0=d0), timeout=15, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True)
-        r.raise_for_status()
-        got = {}
-        for line in r.text.strip().splitlines()[1:]:
-            k, _, v = line.partition(",")
-            try:
-                got[datetime.strptime(k.strip(), "%Y-%m-%d").date()] = float(v)
-            except ValueError:
-                continue                                    # 假日（沒有數字）
-        col[sid] = got
-    out = {d: (col["DGS10"][d], col["DGS30"][d]) for d in col["DGS10"] if d in col["DGS30"]}
-    if not out:
-        raise ValueError("no data")
+    try:
+        col = []
+        for sym in UST_IDS:
+            r = await HTTP.get(UST_URL.format(sym=sym), timeout=15, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True)
+            r.raise_for_status()
+            col.append(ust_parse(r.json()))
+        out = {d: (col[0][d], col[1][d]) for d in col[0] if d in col[1]}
+        if not out:
+            raise ValueError("no data")
+    except Exception:
+        if UST_CACHE["v"] and now - UST_CACHE["t"] < 3 * 86400:
+            print("[coins] ust 查不到，用上一次的")
+            return UST_CACHE["v"]
+        raise
     UST_CACHE.update(t=now, v=out)
     return out
 
