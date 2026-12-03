@@ -106,7 +106,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.2.9"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.2.10"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -133,6 +133,9 @@ SYMS = json.load(open("/srv/1111bot/config/symbols.json"))["symbols"]
 
 CHAT_ID = None
 SHUTTING_DOWN = False
+BOOT_T = time.time()                    # v20.2.10：這個 bot 開機的時間（比這個早送出去、BOT 沒記到的單＝上一個 bot 留下的孤兒單）
+RG_QUIT = {"on": False, "n": 0}         # v20.2.10：關機中不再送單（on）、還在等 OKX 回應的送單數（n）
+RG_QUIT_WAIT = 8                        # v20.2.10：關機最多等 8 秒讓送出去的單有回應，再最後一次存檔
 HTTP = None
 SPEC_CACHE = {}
 
@@ -187,6 +190,10 @@ async def api(method, path, body=None, acct=None):
     a = acct or ACCT
     if not all(ACC.get(f"OKX_{a}_{k}") for k in ("API_KEY", "SECRET", "PASSPHRASE")):
         return {"code": "-1", "msg": f"{a} 沒有 API Key(accounts.env)", "data": []}
+    if method != "GET":
+        if RG_QUIT["on"]:
+            await asyncio.Event().wait()                   # v20.2.10：關機中（最後一次存檔之前）不再送任何單到 OKX（停在這裡，不會送出）
+        RG_QUIT["n"] += 1
     b = json.dumps(body) if body else ""
     ts = ts_now()
     h = {"OK-ACCESS-KEY": ACC[f"OKX_{a}_API_KEY"],
@@ -209,6 +216,9 @@ async def api(method, path, body=None, acct=None):
         _api_note(path, (time.time() - t0) * 1000, "EXC")
         print("api fail", path, type(e).__name__, e)
         return {"code": "-1", "msg": str(e), "data": []}
+    finally:
+        if method != "GET":
+            RG_QUIT["n"] -= 1
 
 async def pub(path, timeout=None):
     try:
@@ -3880,6 +3890,7 @@ RG_COOL      = 30       # 掛單被拒 → 那個位置 30 秒後再試
 RG_PO_COOL   = 1.0      # post-only 被 OKX 取消 → 1 秒後照現價重算
 RG_MIS_CONF  = 1.0      # OKX 倉位跟 BOT 對不上要持續 1 秒（兩次對帳）才去找手動平倉／強平
 RG_MIS_SEC   = 20       # 對不上超過 20 秒 → 通知
+RG_ORPHX_SEC = 6 * 3600 # v20.2.10：沒有一單認領的 /run 條件單成交（重開前後送了兩張），6 小時內的才拿來對帳
 RG_BAL_GAP   = 10       # 每 10 秒讀一次 OKX 可用（下單、成交、撤單後馬上再讀）；v20.1.0：只讀有用到的帳戶（其他的 fd_task 每 60 秒讀）
 RG_SPOT_GAP  = 3        # 每 3 秒對帳一次 OKX 現貨餘額（手動賣掉）
 RG_MG_TOL    = Decimal("0.02")    # 保證金差 0.02U 以內不調
@@ -4396,11 +4407,14 @@ async def rg_algo_place(G, p, want):
             body = {"instId": x["iid"], "tdMode": "isolated", "side": "sell" if p["side"] == "L" else "buy", "posSide": rg_ps(p["side"]),
                     "ordType": "oco", "sz": rg_s(p["sz"]), "algoClOrdId": acl}
         body.update(slTriggerPx=rg_s(sl), slOrdPx="-1", slTriggerPxType="last", tpTriggerPx=rg_s(tp), tpOrdPx="-1", tpTriggerPxType="last")
+        p["acl_wait"], p["t_aw"], p["sent"] = acl, time.time(), (sl, tp)   # v20.2.10：送之前先記自訂單號（重開時用它找回這張條件單）
+        gd_save_soon()
         r = await api("POST", "/api/v5/trade/order-algo", body, acct=p["acct"])
         d0, sc = rg_d0(r), rg_sc(r)
         rg_ev("algo_place", G, nm=gd_nm(kd, p["k"]), acct=p["acct"], sl=sl, tp=tp, sz=body["sz"], acl=acl, code=r.get("code"), sCode=sc,
               sMsg=rg_msg(r), aid=d0.get("algoId"))
         if str(r.get("code")) == "0" and sc == "0" and d0.get("algoId"):
+            p["acl_wait"], p["sent"] = None, None
             if p["out"]:                                   # 等回應的時候這一單已經出場 → 撤掉
                 rg_algo_cancel(G, p["acct"], x["iid"], d0["algoId"])
                 return
@@ -4410,10 +4424,12 @@ async def rg_algo_place(G, p, want):
         elif rg_net(r):
             p["acl_wait"], p["t_aw"], p["sent"] = acl, time.time(), (sl, tp)
         elif sc in RG_SOFT:
+            p["acl_wait"], p["sent"] = None, None          # v20.2.10：OKX 明確拒絕＝沒有這張單
             if p.get("want") == want:
                 p["want"] = None
             p["t_amd"] = time.time() + 0.25
         else:
+            p["acl_wait"], p["sent"] = None, None          # v20.2.10：OKX 明確拒絕＝沒有這張單
             if sc == "50011":
                 RG_HOLD["until"] = time.time() + 2
             p["t_amd"] = time.time() + 2
@@ -4827,7 +4843,10 @@ async def rg_attr(G, kd, acct, side, diff):
     seen = set(G.get("seen") or [])
     ps = [p for p in G["pos"] if not p["out"] and p["kind"] == kd and p["acct"] == acct and p["side"] == side]
     mine = {p["aid"]: p for p in ps if p.get("aid")}
+    xaid = {p.get("aid_x") for p in ps} - {None}
+    acls = {p.get("acl_wait") for p in ps} - {None}
     t_min = (G["t_run"] - 5) * 1000
+    t_orph = (time.time() - RG_ORPHX_SEC) * 1000
     cand = []
     for od in r.get("data") or []:
         if od.get("side") != cs or od.get("ordId") in seen:
@@ -4842,23 +4861,33 @@ async def rg_attr(G, kd, acct, side, diff):
             mine[od["algoId"]]["t_aid"] = 0
             continue
         if str(od.get("algoClOrdId") or "").startswith(RG_APFX) or str(od.get("clOrdId") or "").startswith(RG_PFX):
-            continue
+            # v20.2.10（2026-12-03 STRK o2222o）：/run 自己的條件單、可是沒有一單認領、BOT 也沒記到這筆成交
+            #   （重開前送出去沒記下來 → 重開又送一張 → 兩張都成交）→ 也是平倉單（6 小時內的才算）
+            if (not od.get("algoId") or od["algoId"] in xaid or od.get("algoClOrdId") in acls
+                    or int(od.get("fillTime") or od.get("uTime") or 0) < t_orph):
+                continue
+            od = dict(od, _why="重複條件單")
         cand.append(od)
     cand.sort(key=lambda od: int(od.get("fillTime") or od.get("uTime") or 0))
     done, rem = 0, diff
     for od in cand:
         if rem <= 0:
             break
-        why = RG_WHY_OTHER.get(od.get("category") or "", "手動平倉")
+        why = od.get("_why") or RG_WHY_OTHER.get(od.get("category") or "", "手動平倉")
         tot = rg_D(od.get("accFillSz"))
-        n = min(tot, rem) if kd == "sw" else min(tot, sum((p.get("got") or p["qty"] for p in ps if not p["out"]), Decimal(0)))
+        ft = int(od.get("fillTime") or od.get("uTime") or 0) / 1000
+        el = [p for p in ps if not p["out"] and (not ft or p["t_in"] <= ft + 1)]   # v20.2.10：只算這筆成交之前就抱著的單
+        n = min(tot, rem) if kd == "sw" else min(tot, sum((p.get("got") or p["qty"] for p in el), Decimal(0)))
         #   現貨：OKX 餘額裡有之前留下的零頭，差額會比賣掉的少 → 照那張賣單真的賣掉的顆數算（最多到 BOT 抱著的）
-        got = rg_alloc(G, od, n, why, [p for p in ps if not p["out"]], tot)
+        got = rg_alloc(G, od, n, why, el, tot)
         if od.get("ordId") and od["ordId"] not in G.setdefault("seen", []):
             G["seen"].append(od["ordId"])
         rem -= got
         done += 1
-        if why != "手動平倉":
+        if why == "重複條件單":
+            rg_warn(G, f"oth{od.get('ordId')}", f"{acct} {'多單' if kd == 'sw' and side == 'L' else '空單' if kd == 'sw' else '現貨'} BOT 重開時同一層多了一張條件單,"
+                    f"多平掉 {pct(got)}{'張' if kd == 'sw' else '顆'}(單號 {od.get('ordId')})\nBOT 從最深一層往回補記出場,帳對回來了", every=1)
+        elif why != "手動平倉":
             rg_warn(G, f"oth{od.get('ordId')}", f"OKX {why} {acct} {pct(got)}{'張' if kd == 'sw' else '顆'}(單號 {od.get('ordId')}),從最深一層往回算", every=1)
     return done
 
@@ -5116,12 +5145,26 @@ async def rg_sync_entry(G, slot, o, P, now):
 async def rg_sync_algo(G, p, A, now):
     """一單的條件單：還在 OKX 清單上＝沒事；不在了（而且不是剛送出）→ 查 OKX 歷史：觸發出場／被取消。"""
     if p.get("acl_wait"):
+        if p.get("abusy"):                                 # v20.2.10：送出去還沒回應
+            return
         x = A["acl"].get(p["acl_wait"])
         if x:
             p["aid"], p["t_aid"], p["acl_wait"] = x["algoId"], now, None
             rg_algo_ok(p, *p["sent"])
         elif now - (p.get("t_aw") or now) > RG_AMB_SEC:
-            p["acl_wait"] = None                           # 沒送到 → 下一拍重送
+            # v20.2.10：不在掛單清單 → 用自訂單號查 OKX（可能已經觸發了，例：重開前送出去、還沒記下來就觸發）
+            r = await api("GET", f"/api/v5/trade/order-algo?algoClOrdId={p['acl_wait']}", acct=p["acct"])
+            a, code = rg_d0(r), str(r.get("code"))
+            if code == "0" and a.get("algoId"):
+                p["aid"], p["t_aid"], p["acl_wait"] = a["algoId"], 0.0, None
+                rg_algo_ok(p, *p["sent"])
+                rg_ev("algo_found", G, nm=gd_nm(p["kind"], p["k"]), acct=p["acct"], aid=a["algoId"], state=a.get("state"))
+                if a.get("state") not in ("live", "pause"):
+                    await rg_algo_gone(G, p)               # 觸發了 → 照條件單出場記；被取消 → 照原本流程重設
+            elif code == "0" or rg_sc(r) == "51603" or code == "51603" or p.get("aw_n", 0) >= 3:
+                p["acl_wait"], p["aw_n"] = None, 0         # OKX 沒有這張單（沒送到）→ 下一拍重送
+            elif not rg_net(r):
+                p["aw_n"] = p.get("aw_n", 0) + 1
         return
     aid = p.get("aid")
     if not aid or aid in A["alg"] or now - (p.get("t_aid") or 0) < RG_AID_WAIT:
@@ -5138,7 +5181,7 @@ async def rg_orphans(G, P, now):
     if now - (G.get("orph_t") or 0) < RG_ORPH_GAP - 5:
         return
     G["orph_t"] = now
-    old = lambda x: now - (int(x.get("cTime") or 0) / 1000) > RG_ORPH_AGE
+    old = lambda x: now - (int(x.get("cTime") or 0) / 1000) > RG_ORPH_AGE or int(x.get("cTime") or 0) / 1000 < BOOT_T   # v20.2.10：開機前送的＝上一個 bot 留下的，馬上撤
     oids = {o.get("oid") for o in list(G["ord"].values()) + [G.get("o00")] if o} - {None}
     clids = {o.get("clid") for o in list(G["ord"].values()) + [G.get("o00")] if o} - {None}
     aids = {p.get("aid") for p in G["pos"] if not p["out"]} - {None}
@@ -6532,6 +6575,14 @@ async def _post_init(app):
 
 async def _post_stop(app):
     global SHUTTING_DOWN
+    # v20.2.10（2026-12-03 STRK o2222o 多平一層）：以前最後一次存檔之後，背景還會送條件單（沒記到）→ 重開又送一張 → 兩張都成交。
+    #   現在：先停止送單 → 等送出去的單有回應（最多 8 秒）→ 讓那一單記下單號 → 才最後一次存檔。
+    RG_QUIT["on"] = True
+    t0 = time.time()
+    while RG_QUIT["n"] > 0 and time.time() - t0 < RG_QUIT_WAIT:
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.3)
+    print(f"[run] 關機：送單已停（還在等回應 {RG_QUIT['n']} 張）")
     save_state()          # 關閉前最後一次存檔（聊天室、/tf 週期）
     if GD or RD or GD_SAVE["dirty"]:
         gd_save()         # v15.0：網格最後一次存檔（v19.0：實盤 rungrid 一起）
