@@ -106,7 +106,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.2.12"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.2.14"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -983,7 +983,7 @@ RN_ARM     = Decimal("0.80")   # v18.1（1111 2026-10-20）：做空（S）最�
 GD_LONG_ARM = Decimal("1.50")  # v18.3（1111 2026-10-21）：做多（L、U 現貨、D 合約）最高毛利率 > 1.50% 才第一次設 SL/TP
                                #   （v18.1～v18.2 現貨 1.40%、D 0.80%）
 RN_SL_DIST = Decimal("0.20")   # v18.1（1111 2026-10-20）：SL＝距離現價 −0.20%（做空＝現價 +0.20%）；v9.5～v18.0.1 是 最高毛利率 −0.20%
-RN_TP_DIST = Decimal("0.20")   # v18.1（1111 2026-10-20）：移動 TP＝距離現價 +0.20%（做空＝現價 −0.20%）；v13.9～v18.0.1 是 最高毛利率 +0.10%
+RN_TP_DIST = Decimal("0.50")   # v20.2.13（1111 2026-12-04「移動TP的距離改成0.5%」）：移動 TP＝距離現價 +0.50%（做空＝現價 −0.50%）；v18.1～v20.2.12 0.20%；v13.9～v18.0.1 是 最高毛利率 +0.10%
 RN_TP_FIRST = Decimal("0.30")  # v18.3（1111 2026-10-21）：第一次設的 TP＝距離現價 +0.30%（做空＝現價 −0.30%），L、S、U、D 都一樣
 RN_SL_MIN  = Decimal("0.20")   # SL 最低 +0.20%（保本；v11.3 起，v18.1 沿用）
 RN_MMR_DEF = Decimal("0.01")   # v9.3 強平：查不到 OKX 維持保證金率時先用 1%（OKX 多數幣種第 1 檔）
@@ -1297,7 +1297,11 @@ RN_SAVE_GAP = 1.0                       # v13.8：有事情最快 1 秒存一次
 # 存檔：runtgrid_{帳戶}.json（v14 的 runtlayer 不再用；重開時看到舊的組 → 改名 .v14 收起來、不恢復、發通知）。
 #   逐單紀錄照樣寫 runtlog（多 g＝1、kind、k、nm、dir、feeu），/summary 只算有 g 的。
 GD_STEP    = Decimal("2")      # v20.0（1111 2026-10-24）：每一格 2%（v15～v19 3%）
-GD_N       = 50                # v20.0：L01～L50、U01～U50、S01～S50、D01～D50（v18 33 層）
+GD_N       = 50                # v20.0：L01～L50、U01～U50、S01～S50、D01～D50（v18 33 層）；v20.2.13 起是最多的那一邊（S）
+GD_NX      = {"L": 50, "U": 20, "S": 50, "D": 50}   # v20.2.14（1111 2026-12-04 重新定義「就只有改U方向而已」）：
+#   U01～U20 只放 o1111o（01～10）、o2222o（11～20），o3333o～o5555o 不再掛 U；L00～L50、S01～S50、D01～D50 照舊 5 個帳戶。
+#   已經抱著的 U21… 照 SL/TP 跑到出場（BOT 不平倉），不再掛新的；掛著的 U21 以後的單重開後自己撤掉（gd_rng 不含）。
+#   （v20.2.13 是 L、U、D 都 20 層＝誤會，1111 沒有部署）
 SP_FEE_IN  = Decimal("0.08")   # 現貨 maker（限價買進）0.08%
 SP_FEE_OUT = Decimal("0.10")   # 現貨 taker（市價賣出）0.10%
 GD_DIRS    = "LSUD"           # v16.0（1111 2026-10-19）：L、S、U、D；v18.0：D＝原點下面的合約做多 D01～D33
@@ -1613,14 +1617,29 @@ def gd_ondirs(G):
     """v20.2.0：還在跑的方向（照 /run 打的順序）。"""
     return "".join(x for x in G["dir"] if gd_on(G, x))
 
+def gd_n(x):
+    """v20.2.13：這個方向幾層（v20.2.14：U 20，L、S、D 50）。"""
+    return GD_NX[x]
+
+def gd_nab(x):
+    """v20.2.13：這個方向用幾個帳戶（每 10 層一個；v20.2.14：U 2 個，L、S、D 5 個）。"""
+    return -(-gd_n(x) // GD_BLK)
+
+def gd_acct_txt():
+    """v20.2.14：每個方向用到哪幾個帳戶（說明用）：L、S、D o1111o～o5555o；U o1111o～o2222o。"""
+    gs = {}
+    for x in "LSDU":
+        gs.setdefault(gd_nab(x), []).append(x)
+    return "；".join(f"{'、'.join(xs)} {GD_XACCT[0]}～{GD_XACCT[n - 1]}" for n, xs in gs.items())
+
 def gd_rng(G, s):
     """可以掛的格子（v18.0 照掛單位置）：sp＝有 L＝L33～L00、有 U＝U01～U33；S＝S01～S33；D＝D33～D01。
     v20.2.0：被 /stop 停掉的方向不算（gd_hang、rg_hang 就會撤掉那個方向的掛單、不再掛）。"""
     if s == "S":
-        return range(1, GD_N + 1) if gd_on(G, "S") else []
+        return range(1, gd_n("S") + 1) if gd_on(G, "S") else []
     if s == "D":
-        return range(-GD_N, 0) if gd_on(G, "D") else []
-    return range(-GD_N if gd_on(G, "L") else 1, (GD_N if gd_on(G, "U") else 0) + 1)
+        return range(-gd_n("D"), 0) if gd_on(G, "D") else []
+    return range(-gd_n("L") if gd_on(G, "L") else 1, (gd_n("U") if gd_on(G, "U") else 0) + 1)
 
 def gd_okd(G):
     """原點用哪一種價格：有現貨（L、U）＝現貨，只有 S＝永續。"""
@@ -2200,14 +2219,13 @@ def gd_start_lines(G, mpx, now, info=None):
     L += ["", "以原點為軸心計算級距"]
     for x in "LU":
         if G["has"][x]:
-            L.append(f"{GD_MK['sp']}{x}01～{x}{GD_N:02d}({pct(GD_SP_OFF)}%起每{pct(GD_STEP)}%)")   # v20.0：L、U 都 1%起每2%
-    if G["has"]["L"] or G["has"]["U"]:                     # v20.0（1111 2026-10-24 畫面）
-        nb = len(GD_XACCT)
-        L.append(f"{GD_MK['sp']}每{GD_BLK}層一個帳戶({gd_ab(GD_XACCT[0])} 01～{GD_BLK:02d}…{gd_ab(GD_XACCT[-1])} {(nb - 1) * GD_BLK + 1:02d}～{nb * GD_BLK:02d})")
+            L.append(f"{GD_MK['sp']}{x}01～{x}{gd_n(x):02d}({pct(GD_SP_OFF)}%起每{pct(GD_STEP)}%)")   # v20.0：L、U 都 1%起每2%
+    if G["has"]["L"] or G["has"]["U"]:                     # v20.0（1111 2026-10-24 畫面）；v20.2.14（1111 畫面）：(L到o5o、U到o2o)
+        L.append(f"{GD_MK['sp']}每{GD_BLK}層一個帳戶(" + "、".join(f"{x}到{gd_ab(GD_XACCT[gd_nab(x) - 1])}" for x in "LU" if G["has"][x]) + ")")
     o = (G.get("org") or G.get("o00"))["px"]               # 槓桿照原點算（有 L＝L00 的價格，成交＝原點）
     for x, nm in (("S", "做空"), ("D", "做多")):
         if G["has"][x]:
-            for b, a in enumerate(GD_XACCT):
+            for b, a in enumerate(GD_XACCT[:gd_nab(x)]):  # v20.2.13：照這個方向用幾個帳戶
                 ks = gd_blk_ks(x, b)
                 lv = [gd_lev(G, k, o) for k in ks]
                 L.append(f"{GD_MK['sw']}{x}{abs(ks[0]):02d}～{x}{abs(ks[-1]):02d} {nm} {pct(lv[0])}X～{max(lv):.2f}X({gd_ab(a)})")
@@ -2216,7 +2234,7 @@ def gd_start_lines(G, mpx, now, info=None):
         for x in "SD":
             if G["has"][x]:
                 L += [(f"{GD_MK['sw']}{x} " if b == 0 else GD_LIQ_IND) + f"{a} {gd_liq_pc(G, gd_blk_ks(x, b)[0], o)}"   # v18.2（1111 畫面）：一個帳戶一行
-                      for b, a in enumerate(GD_XACCT)]
+                      for b, a in enumerate(GD_XACCT[:gd_nab(x)])]
     return L + list(info or []) + ["", f"時間:{hhmmss()}"]
 
 
@@ -3266,12 +3284,12 @@ async def gd_recover(app):
 def gd_side_layers(x):
     """一邊的 33 層（加 L00）：L＝L00～L33、U＝U01～U33（現貨）；S＝S01～S33（做空）、D＝D01～D33（做多）（永續）。回傳 [(種類, k)]。"""
     if x == "L":
-        return [("sp", -n) for n in range(0, GD_N + 1)]
+        return [("sp", -n) for n in range(0, gd_n("L") + 1)]
     if x == "U":
-        return [("sp", n) for n in range(1, GD_N + 1)]
+        return [("sp", n) for n in range(1, gd_n("U") + 1)]
     if x == "S":
-        return [("sw", n) for n in range(1, GD_N + 1)]
-    return [("sw", -n) for n in range(1, GD_N + 1)]
+        return [("sw", n) for n in range(1, gd_n("S") + 1)]
+    return [("sw", -n) for n in range(1, gd_n("D") + 1)]
 
 def gd_side_kd(x):
     return "sp" if x in "LU" else "sw"
@@ -5397,7 +5415,7 @@ def rg_lev_rows(G, o):
     out = []
     for x in "SD":
         if G["has"][x]:
-            for b, a in enumerate(GD_XACCT):
+            for b, a in enumerate(GD_XACCT[:gd_nab(x)]):  # v20.2.13：照這個方向用幾個帳戶
                 out.append((a, x, max(gd_lev(G, k, o) for k in gd_blk_ks(x, b))))
     return out
 
@@ -5558,12 +5576,12 @@ async def rg_recover(app):
 GD_ASK = ("📝 請輸入 /runt 參數(直接打參數,不用打 /runt)\n"         # v20.0：每一個 bot 都可以下 LSUD（單都放在 o1111o～o5555o）
           "幣種 方向 每層U 埋伏點%\n"
           "例:SUIUSDT LSUD 5U 0.1%\n方向:L、S、U、D 任意組合(LSUD 全部、LSU、S、D…)\n"
-          f" L＝💰現貨 L00～L{GD_N:02d}(原點和原點下面)\n"
-          f" U＝💰現貨 U01～U{GD_N:02d}(原點上面)\n"
-          f" S＝🈴做空 S01～S{GD_N:02d}(原點上面)\n"
-          f" D＝🈴做多 D01～D{GD_N:02d}(原點下面)\n"
+          f" L＝💰現貨 L00～L{gd_n('L'):02d}(原點和原點下面)\n"
+          f" U＝💰現貨 U01～U{gd_n('U'):02d}(原點上面)\n"
+          f" S＝🈴做空 S01～S{gd_n('S'):02d}(原點上面)\n"
+          f" D＝🈴做多 D01～D{gd_n('D'):02d}(原點下面)\n"
           f"L、U、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%(D 跟 L 同價),S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
-          f"每 {GD_BLK} 層一個帳戶({GD_XACCT[0]}～{GD_XACCT[-1]},現貨、合約一樣),合約每個帳戶第一層 {pct(GD_ALEV)}X、後面同一個強平價(槓桿不用打)\n"
+          f"每 {GD_BLK} 層一個帳戶({gd_acct_txt()}),合約每個帳戶第一層 {pct(GD_ALEV)}X、後面同一個強平價(槓桿不用打)\n"
           "同一個幣種一組(幣種數量不限;同一個幣只能在一個 bot 下)\n"
           "進行中的幣改每層U:幣種 每層U(例 SUIUSDT 3U)\n"
           "每層U 要加 U,埋伏點要加 %")
@@ -6087,7 +6105,7 @@ async def cmd_coins(u, c):
     for c in ("LD", "US"):                                 # 左欄 L、D 一起對齊；右欄 U、S 一起對齊
         vs = [m[x] for _, m in rows if m for x in c if num(m[x])]
         pad.update(zip(vs, rn_pad(vs)))
-    cell = lambda m, x: f"{x}{GD_N}層{pad.get(m[x], m[x]) if num(m[x]) else m[x]}"
+    cell = lambda m, x: f"{x}{gd_n(x)}層{pad.get(m[x], m[x]) if num(m[x]) else m[x]}"   # v20.2.14：U 20 層，L、S、D 50 層
     pages, cur = [], []                                    # ② 每個幣種：三行一組，幣種之間空一行（太長才分頁，一組不切開）
     for head, m in rows:
         b = [head] + ([f"{cell(m, 'L')} | {cell(m, 'U')}", f"{cell(m, 'D')} | {cell(m, 'S')}"] if m else [])
@@ -6404,10 +6422,10 @@ async def cmd_menu(u, c):
         "/status 所有 /runt（模擬網格）現況；最上面 資金(模擬)＝每個帳戶 可用|佔用\n"
         "/summary 本日戰報（總表＋分幣種）；每天 00:00 自動發前一天的\n"
         "/runt 幣種 方向 每層U 埋伏點%（模擬，不下單）：固定原點隱形網格＝💰現貨做多＋🈴合約做空、做多\n"
-        f"　方向：L、S、U、D 任意組合。L＝💰現貨 L00～L{GD_N:02d}（原點和原點下面）、U＝💰現貨 U01～U{GD_N:02d}（原點上面）、"
-        f"S＝🈴做空 S01～S{GD_N:02d}（原點上面）、D＝🈴做多 D01～D{GD_N:02d}（原點下面）；"
+        f"　方向：L、S、U、D 任意組合。L＝💰現貨 L00～L{gd_n('L'):02d}（原點和原點下面）、U＝💰現貨 U01～U{gd_n('U'):02d}（原點上面）、"
+        f"S＝🈴做空 S01～S{gd_n('S'):02d}（原點上面）、D＝🈴做多 D01～D{gd_n('D'):02d}（原點下面）；"
         f"v20.0 L、U、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%（D 跟 L 同價）、S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
-        f"　每 {GD_BLK} 層一個帳戶（現貨、合約一樣）：" + "｜".join(f"{a} {b * GD_BLK + 1:02d}～{(b + 1) * GD_BLK:02d}" for b, a in enumerate(GD_XACCT))
+        f"　每 {GD_BLK} 層一個帳戶：" + "｜".join(f"{a} {b * GD_BLK + 1:02d}～{(b + 1) * GD_BLK:02d}" + "".join(f"（沒有 {x}）" for x in "LUSD" if b >= gd_nab(x)) for b, a in enumerate(GD_XACCT))
         + "（L00 在第一個帳戶；雙向持倉＋逐倉：每個帳戶的 S、D 各自一個倉位，各自 10 單一起強平）；"
         f"合約每個帳戶第一層 {pct(GD_ALEV)}X，後面拉到跟第一層同一個強平價的最大倍數（最高 {pct(GD_LCAP)}X；算不出來＝跟前一層一樣，例 D48～D50＝D47）\n"
         f"　每一個 bot（o1111o～o6666o）都可以下 LSUD，單都放在 {GD_XACCT[0]}～{GD_XACCT[-1]}；同一個幣只能在一個 bot 下\n"
