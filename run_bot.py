@@ -106,7 +106,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.2.6"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.2.8"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -1086,11 +1086,9 @@ def rn_su(v):
     return f"{'-' if v < 0 else '+'}{abs(v):.4f}U"
 
 def rn_pad(vals):
-    """同一欄靠右對齊：前面補數字寬的空白（U+2007）。"""
-    if not vals:
-        return []
-    w = max(len(v) for v in vals)
-    return [" " * (w - len(v)) + v for v in vals]
+    """v20.2.7（1111 2026-12-03 /summary 截圖「有空白」）：不再補空白（v20.2.6 以前前面補數字寬的空白 U+2007 靠右對齊，
+    位數不一樣時 TG 上變成標題和數字中間一塊空白、也沒對齊）→ 原樣回傳；對齊靠固定小數位數（+1.00%、+0.0123U）。"""
+    return list(vals)
 
 
 def rn_q2(v):
@@ -2673,16 +2671,17 @@ def gd_rD(r, k):
 def gd_rfee(r):
     return gd_rD(r, "feeu") if r.get("feeu") is not None else gd_rD(r, "gu") - gd_rD(r, "u") + gd_rD(r, "fu")
 
-def gd_tot_lines(pre, n, gu, fe, fu, u, mark=False, hold=None):
+def gd_tot_lines(pre, n, gu, fe, fu, u, mark=False, hold=None, sp=" "):
     """總毛損益 U|均單U、總手續費 U、(總資金費 U)、總淨損益 U|均單U（1111 2026-10-17：% 改成均單＝合計 U ÷ 總成交單）。
+    v20.2.8（1111 2026-12-03 畫面）：sp＝標題和數字中間；/summary 總表 sp＝""（總毛損益+3.0989U、持倉損益-189.4421U），分幣種照舊一個空格。
     v20.1.9：hold＝(還抱著的單的未實現 U, 單數) → 下面多一行 持倉損益 -6.7900U|22單🎯（U 跟上面對齊；寫法同 /stop 的 gd_hold_u_line）。"""
     fd = rn_q4(fu) != 0
     us = rn_pad([rn_su(gu), rn_su(-fe)] + ([rn_su(fu)] if fd else []) + [rn_su(u)] + ([rn_su(rn_q4(hold[0]))] if hold else []))
     av = rn_pad([rn_su(rn_q4(gu / n) if n else 0), rn_su(rn_q4(u / n) if n else 0)])
-    L = [f"{pre}毛損益 {us[0]}|均單{av[0]}", f"{pre}手續費 {us[1]}"] + ([f"{pre}資金費 {us[2]}"] if fd else [])
-    L.append(f"{pre}淨損益 {us[-2 if hold else -1]}|均單{av[1]}" + (E.pnl_emoji(rn_q4(u)) if mark else ""))
+    L = [f"{pre}毛損益{sp}{us[0]}|均單{av[0]}", f"{pre}手續費{sp}{us[1]}"] + ([f"{pre}資金費{sp}{us[2]}"] if fd else [])
+    L.append(f"{pre}淨損益{sp}{us[-2 if hold else -1]}|均單{av[1]}" + (E.pnl_emoji(rn_q4(u)) if mark else ""))
     if hold:
-        L.append(f"持倉損益 {us[-1]}|{hold[1]}單🎯")
+        L.append(f"持倉損益{sp}{us[-1]}|{hold[1]}單🎯")
     return L
 
 
@@ -2814,7 +2813,7 @@ def gd_sum_msgs(d, full=False, M=None, quiet=False):
           f"🎯持倉 {sum(held_n.values())}單|{u4(sum(held.values(), Decimal(0)))}U|{len([s for s in held if held[s]])}幣種"]   # v20.1.3（1111 2026-11-02）
     L += gd_book_tot_lines(list(GS.values()))
     L += gd_tot_lines("總", n, sm(recs, "gu"), fees(recs), sm(recs, "fu"), sm(recs, "u"), mark=True,
-                      hold=gd_hold_all(list(GS.values())))   # v20.1.9（1111 2026-11-10）：還抱著的單的未實現（OKX 資產有算、本日淨損益只算出場的）
+                      hold=gd_hold_all(list(GS.values())), sp="")   # v20.2.8：總表 標題後面不空格；v20.1.9（1111 2026-11-10）：還抱著的單的未實現（OKX 資產有算、本日淨損益只算出場的）
     L += [""] + foot
     X0 = [f"📊 summary｜{ACCT} {M.tag}分幣種", span]
     for sym in sorted(syms):
@@ -2831,15 +2830,15 @@ def gd_sum_msgs(d, full=False, M=None, quiet=False):
         pk, pn = peak_n(sym)
         X = [f"{GD_SUM_MK}{title}", f"最{GD_FULL}金額 {pn}單|{u4(pk)}U", "",          # v16.2（1111 2026-10-19）
              f"🎯持倉 {held_n.get(sym, 0)}單|{u4(held.get(sym, Decimal(0)))}U"]       # v20.1.3（1111 2026-11-02 畫面）：持倉金額 → 🎯持倉
-        X += gd_book_lines(G) + ["", f"總成交單 {len(rs)}單"]   # v20.1.3：跟 OKX 對（🈴合倉／分倉、💰現貨＝資產、✅委託）；v15.8：|L💰…單 拿掉
+        X += gd_book_lines(G) + ["", f"總單 {len(rs)}單"]   # v20.2.8（1111 2026-12-03）：總成交單 → 總單、目前損益 → 目前、持倉損益 → 持倉（只有 /summary 分幣種）；v20.1.3：跟 OKX 對（🈴合倉／分倉、💰現貨＝資產、✅委託）；v15.8：|L💰…單 拿掉
         lay_n, lay_p = {}, {}
         for r in rs:
             k = r.get("nm") or "?"
             lay_n[k] = lay_n.get(k, 0) + 1
             lay_p[k] = lay_p.get(k, Decimal(0)) + gd_rD(r, "np")
-        X.append(f"目前損益 {rn_sp(sum(lay_p.values(), Decimal(0)))}")   # v17.0.4（1111 2026-10-20）：下面每一格的 % 加起來
+        X.append(f"目前 {rn_sp(sum(lay_p.values(), Decimal(0)))}")   # v17.0.4（1111 2026-10-20）：下面每一格的 % 加起來
         if G is not None and gd_held(G):                   # v20.1.9（1111 2026-11-10）：還抱著的單（跟 /status 那個幣的持倉損益同一行）
-            X.append(gd_hold_pu_line(G, gd_held(G), gd_pxs(G)))
+            X.append(gd_hold_pu_line(G, gd_held(G), gd_pxs(G)).replace("持倉損益 ", "持倉 ", 1))
         X0 += [GD_SUM_SEP] + X
         if not rs:
             continue
@@ -6257,9 +6256,8 @@ def _amp_t(ms):
     return datetime.fromtimestamp(ms / 1000, TZ8).strftime("%Y/%m/%d %H:%M")
 
 def _amp_right(ss):
-    """同一欄右對齊：位數不夠的前面補數字寬的空白。"""
-    w = max(len(x) for x in ss)
-    return [" " * (w - len(x)) + x for x in ss]
+    """v20.2.7（1111 2026-12-03）：跟 rn_pad 一樣不補空白（原樣回傳）。"""
+    return list(ss)
 
 async def amp_page(sym, tf, head):
     """一個幣種一頁：成功回完整畫面；查不到回「查詢失敗,跳下一個」。"""
