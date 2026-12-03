@@ -106,7 +106,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.2.10"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.2.11"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -2084,17 +2084,20 @@ def gd_hold_u_line(ps, pxs):
     u = sum((gd_upl(p, pxs[p["kind"]]) for p in ps if pxs.get(p["kind"]) is not None), Decimal(0))
     return f"持倉損益 {rn_su(rn_q4(u))}|{len(ps)}單🎯"
 
-def gd_hold_pu_line(G, ps, pxs):
-    """v18.0.1（1111 2026-10-20 畫面）/status：持倉損益 -1.87%|-0.0560U|1單🎯＝還抱著的每一單 % 相加（跟出場通知的持倉損益一樣）|未實現 U 合計（不含手續費）。"""
+def gd_hold_pu_line(G, ps, pxs, nm="持倉"):
+    """v18.0.1（1111 2026-10-20 畫面）/status：持倉損益 -1.87%|-0.0560U|1單🎯＝還抱著的每一單 % 相加（跟出場通知的持倉損益一樣）|未實現 U 合計（不含手續費）。
+    v20.2.11（1111 2026-12-03）：/status、/summary 分幣種 叫「持倉」（持倉 -1.87%|-0.0560U|1單🎯）。"""
     ok = [p for p in ps if pxs.get(p["kind"]) is not None]
     pc = sum((gd_own(G, p, pxs[p["kind"]]) for p in ok), Decimal(0))
     u = sum((gd_upl(p, pxs[p["kind"]]) for p in ok), Decimal(0))
-    return f"持倉損益 {rn_sp(pc)}|{rn_su(rn_q4(u))}|{len(ps)}單🎯"
+    return f"{nm} {rn_sp(pc)}|{rn_su(rn_q4(u))}|{len(ps)}單🎯"
 
 def gd_avg_line(G, kd, ps, px, full=True, pc=True, grp=None, b=None):
     """官方均價（OKX 的算法）：現貨＝平均成本（總成本÷總數量）、未實現＝數量×現價−成本、% ＝÷成本；
     合約＝倉位均價（數量加權）、未實現＝S 數量×(均價−現價)、D 數量×(現價−均價)，% ＝÷保證金合計。full＝/status（多 N單、後面 💰／🈴空單／🈴多單）。
-    pc＝False（v15.4 /status）：不寫 %。v18.0：grp＝S／D、b＝第幾個帳戶（每個帳戶的空單、多單各一個倉位）。"""
+    pc＝False（v15.4 /status）：不寫 %。v18.0：grp＝S／D、b＝第幾個帳戶（每個帳戶的空單、多單各一個倉位）。
+    v20.2.11（1111 2026-12-03）：/status（full）叫「官方」；進場通知照舊「官方均價」。"""
+    nm = "官方" if full else "官方均價"
     ps = [p for p in ps if p["kind"] == kd and (grp is None or gd_grp(p) == grp) and (b is None or gd_blk(p["k"]) == b)]
     if not ps or px is None:
         return []
@@ -2102,13 +2105,13 @@ def gd_avg_line(G, kd, ps, px, full=True, pc=True, grp=None, b=None):
         x = rg_avg_okx(G, kd, grp, b)
         if x:
             mk = GD_MK[kd] + (("D" if ps[0]["side"] == "L" else "S") if kd == "sw" else "")   # v20.0.2
-            return [f"官方均價 {gd_q(G, kd, x[0])}|" + (f"{len(ps)}單|" if full else "") + rn_su(rn_q4(x[1])) + (mk if full else "")]
+            return [f"{nm} {gd_q(G, kd, x[0])}|" + (f"{len(ps)}單|" if full else "") + rn_su(rn_q4(x[1])) + (mk if full else "")]
     Q = sum((p["qty"] for p in ps), Decimal(0))
     cost = sum((p["qty"] * p["ent"] for p in ps), Decimal(0))
     avg = cost / Q
     upl = sum((gd_upl(p, px) for p in ps), Decimal(0))
     base = cost if kd == "sp" else sum((gd_pamt(G, p) for p in ps), Decimal(0))
-    s = (f"官方均價 {gd_q(G, kd, avg)}|" + (f"{len(ps)}單|" if full else "") + (f"{rn_sp(rn_q2(upl / base * 100))}|" if pc else "")
+    s = (f"{nm} {gd_q(G, kd, avg)}|" + (f"{len(ps)}單|" if full else "") + (f"{rn_sp(rn_q2(upl / base * 100))}|" if pc else "")
          + rn_su(rn_q4(upl)))
     mk = GD_MK[kd] + (("D" if ps[0]["side"] == "L" else "S") if kd == "sw" else "")   # v20.0.2（1111 2026-10-26 畫面）：合約 多單＝🈴D、空單＝🈴S（v18.5.3：🈴、🈴多單）
     return [s + (mk if full else "")]
@@ -2849,7 +2852,7 @@ def gd_sum_msgs(d, full=False, M=None, quiet=False):
             lay_p[k] = lay_p.get(k, Decimal(0)) + gd_rD(r, "np")
         X.append(f"目前 {rn_sp(sum(lay_p.values(), Decimal(0)))}")   # v17.0.4（1111 2026-10-20）：下面每一格的 % 加起來
         if G is not None and gd_held(G):                   # v20.1.9（1111 2026-11-10）：還抱著的單（跟 /status 那個幣的持倉損益同一行）
-            X.append(gd_hold_pu_line(G, gd_held(G), gd_pxs(G)).replace("持倉損益 ", "持倉 ", 1))
+            X.append(gd_hold_pu_line(G, gd_held(G), gd_pxs(G)))   # v20.2.8：持倉（跟 /status 同一行）
         X0 += [GD_SUM_SEP] + X
         if not rs:
             continue
