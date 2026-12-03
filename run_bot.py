@@ -106,7 +106,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.2.5"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.2.6"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -1326,6 +1326,7 @@ GD_MIN_CAP   = Decimal("1000")  #   1000U 還下不了＝這個幣這一邊開�
 GD_LOT0      = Decimal("0.00000001")   # 規格沒有數量單位時（測試用）
 GD_SHORT_GAP = 1800             # v17.0：可用不夠的通知，同一組同一種掛單 30 分鐘內最多一次（錢在邊緣時一直進出，免得洗版；/status 隨時看得到資金）
 GD_FEE_DEF   = {"sp": (SP_FEE_IN, SP_FEE_OUT), "sw": (RN_FEE_IN, RN_FEE_OUT)}   # 讀不到帳戶費率時（% 掛單、吃單）
+FD_COIN_MIN = Decimal(1)        # v20.2.6：現貨市值 ≥1U 才算「有持倉的幣」（出場留下的零頭不算）
 FD = {}                         # v17.0：帳戶 → OKX 讀到的 {avail 可用、cash 餘額、eq 權益、frozen 佔用、lv 帳戶模式、pm 持倉模式、fee 費率、bad、t}
                                 # v20.1.9：＋spv 現貨市值、supl 現貨未實現（都換成 USDT）、oth 資金帳戶＋金融帳戶（總資產估值，每分鐘）
 FD_GAP      = 60                # 每 60 秒讀一次帳戶可用、帳戶模式、持倉模式（巡邏）
@@ -3495,6 +3496,8 @@ def fd_money(acct):
       未實現＝OKX 合約 upl ＋ 現貨 spotUpl ＋ /runt 模擬未實現；餘額＝權益 − 未實現（手上的單都照進場價算）；
       可用＝OKX 可用 − /runt 模擬佔用 ＋ /runt 模擬已實現；佔用＝餘額 − 可用（掛單、合約保證金、現貨成本、資金帳戶）。
       → 跟 v20.0.4 同一個關係：餘額＝可用＋佔用、權益＝餘額＋未實現。
+    v20.2.6（1111 2026-12-03 畫面）：畫面不再列餘額；權益改名「資產」；佔用不含資金帳戶（資金帳戶另外一行）→
+      資產＝可用＋佔用＋未實現＋資金帳戶（佔用＝掛單、合約保證金、現貨成本、金融帳戶、模擬佔用）。
     v20.0.4～v20.1.8 錯在：OKX 的 USDT 佔用已經含合約未實現（逐倉保證金＋未實現）→ 餘額混進合約未實現、權益又加一次＝合約未實現算兩次；
       資金帳戶沒算；現貨 OKX 給的是美元（eqUsd、openAvgPx、spotUpl），沒換成 USDT。
     /runt 的佔用、已實現、未實現＝6 個 bot 合起來（共用紀錄 fd_sim）。還沒讀到 OKX＝None。"""
@@ -3506,8 +3509,11 @@ def fd_money(acct):
     z = Decimal(0)
     avail = f["avail"] - used + real
     eq = (f.get("avail") or z) + (f.get("frozen") or z) + (f.get("spv") or z) + (f.get("oth") or z) + real + upl
-    cash = eq - ((f.get("upl") or z) + (f.get("supl") or z) + upl)
-    return {"avail": avail, "used": cash - avail, "cash": cash, "eq": eq}
+    ua = (f.get("upl") or z) + (f.get("supl") or z) + upl   # 未實現（合約＋現貨＋模擬）
+    cash = eq - ua
+    fund = f.get("fund") or z                              # v20.2.6：資金帳戶另外列，不算在佔用裡
+    return {"avail": avail, "used": cash - avail - fund, "cash": cash, "eq": eq, "upl": ua, "fund": fund,
+            "ncoin": len(set(f.get("spc") or ()) | set(f.get("swc") or ()))}
 
 def fd_avail(acct, back=Decimal(0)):
     """模擬可用＝真的可用（每分鐘讀 OKX）− 6 個 bot 的模擬佔用 ＋ 模擬已實現（＋back：換格撤掉那一張還回來的）。沒讀過＝None（不限）。
@@ -3524,13 +3530,16 @@ async def fd_refresh(acct, app=None, cfg=True):
     if not cfg and not (FD.get(acct) or {}).get("cfg_t"):
         cfg = True
     v = None
+    ps = None                                              # v20.2.6：合約持倉（數「幾幣種」；cfg 才查，跟帳戶模式一起每分鐘一次）
     if cfg and time.time() - (FD.get(acct) or {}).get("val_t", 0) >= FD_VAL_GAP:
-        b, c, v = await asyncio.gather(api("GET", "/api/v5/account/balance", acct=acct),   # v20.0.4：全部幣（現貨持倉成本、未實現）
-                                       api("GET", "/api/v5/account/config", acct=acct),
-                                       api("GET", "/api/v5/asset/asset-valuation?ccy=USDT", acct=acct))   # v20.1.9：資金帳戶＋金融帳戶（每分鐘、/coins）
+        b, c, v, ps = await asyncio.gather(api("GET", "/api/v5/account/balance", acct=acct),   # v20.0.4：全部幣（現貨持倉成本、未實現）
+                                           api("GET", "/api/v5/account/config", acct=acct),
+                                           api("GET", "/api/v5/asset/asset-valuation?ccy=USDT", acct=acct),   # v20.1.9：資金帳戶＋金融帳戶（每分鐘、/coins）
+                                           api("GET", "/api/v5/account/positions", acct=acct))
     elif cfg:
-        b, c = await asyncio.gather(api("GET", "/api/v5/account/balance", acct=acct),
-                                    api("GET", "/api/v5/account/config", acct=acct))
+        b, c, ps = await asyncio.gather(api("GET", "/api/v5/account/balance", acct=acct),
+                                        api("GET", "/api/v5/account/config", acct=acct),
+                                        api("GET", "/api/v5/account/positions", acct=acct))
     else:
         b, c = await api("GET", "/api/v5/account/balance", acct=acct), {"code": "0", "data": []}
     for r in (b, c):
@@ -3542,6 +3551,7 @@ async def fd_refresh(acct, app=None, cfg=True):
     rcost, rupl = Decimal(0), D_("upl")                    # v20.0.4：OKX 現貨持倉成本（均價×數量；沒有均價＝市值）、未實現（合約 upl＋現貨 spotUpl）
     upx = D_("eqUsd") / D_("eq") if D_("eq") > 0 and D_("eqUsd") > 0 else Decimal(1)   # v20.1.9：OKX USDT 的美元價（現貨的 eqUsd、spotUpl 是美元）
     spv = supl = Decimal(0)                                # v20.1.9：現貨市值、現貨未實現（換成 USDT）
+    spc = set()                                            # v20.2.6：現貨有持倉的幣（市值 ≥ FD_COIN_MIN U；零頭不算）
     for y in dets:
         if y.get("ccy") in ("USDT", None) or D_("cashBal", y) <= 0:
             continue
@@ -3549,14 +3559,20 @@ async def fd_refresh(acct, app=None, cfg=True):
         rupl += D_("spotUpl", y)
         spv += D_("eqUsd", y) / upx
         supl += D_("spotUpl", y) / upx
+        if D_("eqUsd", y) / upx >= FD_COIN_MIN:
+            spc.add(y["ccy"])
     f = FD.setdefault(acct, {})
     old = f.get("bad")
     f.update(avail=D_("availBal"), cash=D_("cashBal"), eq=D_("eq"), frozen=D_("frozenBal"), rcost=rcost, rupl=rupl,
-             upl=D_("upl"), spv=spv, supl=supl, t=time.time())
+             upl=D_("upl"), spv=spv, supl=supl, spc=spc, t=time.time())
+    if ps is not None and str(ps.get("code")) == "0":      # v20.2.6：合約有持倉的幣（讀不到＝用上一次的）
+        f["swc"] = {str(x.get("instId") or "").split("-")[0] for x in ps.get("data") or []
+                    if x.get("instId") and Decimal(str(x.get("pos") or "0")) != 0}
     if v is not None and str(v.get("code")) == "0" and v.get("data"):   # v20.1.9：總資產估值讀不到（例：速率）＝用上一次的
         dt = (v["data"][0] or {}).get("details") or {}
         try:
             f["oth"] = sum((Decimal(str(dt.get(k) or "0")) for k in ("funding", "earn", "classic")), Decimal(0))
+            f["fund"] = Decimal(str(dt.get("funding") or "0"))   # v20.2.6：資金帳戶另外列（BOT 用不到，要劃轉到交易帳戶）
             f["val_t"] = time.time()
         except Exception:
             pass
@@ -3607,14 +3623,20 @@ async def fd_fee_for(acct, sym):
 
 def fd_money_lines(acct):
     """v20.0.5（1111 2026-10-30 畫面）：一個帳戶的資金（/coins、/status 同一個畫面）：帳戶 帳戶模式|持倉模式 → 餘額、權益、可用、佔用（fd_money，2 位小數）。
-    v20.1.9：畫面不變；權益＝OKX 資產總覽的總資產估值（fd_money）。"""
+    v20.1.9：畫面不變；權益＝OKX 資產總覽的總資產估值（fd_money）。
+    v20.2.6（1111 2026-12-03 畫面）：資產🟢（＝總資產估值）、可用✅、佔用🔴、未實現(N幣種)、資金帳戶（有錢才列）。"""
     f = FD.get(acct) or {}
     m = fd_money(acct)
     if not m:
         return [f"{acct} 資金查詢中"]                     # 開機還沒讀到 OKX（每分鐘讀一次）
     head = f"{acct} {fd_mode(acct)}" + (f"🚨{f['bad']}" if f.get("bad") else "")
-    rows = [("餘額", m["cash"], "🟢"), ("權益", m["eq"], ""), ("可用", m["avail"], "✅"), ("佔用", m["used"], "🔴")]   # v20.0.6（1111 2026-10-30 畫面）：emoji
-    return [head] + [f"{k} {v}{e}" for (k, _, e), v in zip(rows, rn_pad([f"{v:.2f}U" for _, v, _ in rows]))]
+    rows = [("資產", m["eq"], "🟢"), ("可用", m["avail"], "✅"), ("佔用", m["used"], "🔴")]   # v20.2.6（1111 2026-12-03 畫面）：餘額拿掉、權益→資產
+    L = [head] + [f"{k} {v}{e}" for (k, _, e), v in zip(rows, rn_pad([f"{v:.2f}U" for _, v, _ in rows]))]
+    u = m["upl"].quantize(Decimal("0.01")) + 0             # 「-0.00」→「0.00」
+    L.append(f"未實現 {u:.2f}U({m['ncoin']}幣種)")         # v20.2.6：這個帳戶現在有持倉的幣有幾種（現貨、合約；零頭不算）
+    if m["fund"] >= Decimal("0.01"):
+        L += [f"資金帳戶 {m['fund']:.2f}U", "(要劃轉到交易帳戶BOT才能用)"]   # 一行放不下（手機 32 個半形）→ 分兩行
+    return L
 
 
 def fd_status_blocks():
@@ -6361,7 +6383,7 @@ async def cmd_menu(u, c):
         "撤掉那個方向的掛單、不再掛新單；持倉照規則（SL/TP 照常移動）跑到出場為止，出場完通知；剩下的方向全停＝策略結束（BOT 不平倉）\n"
         "/run 幣種 方向 每層U 埋伏點%（v19.0 實盤，OKX 真的下單）：規則跟 /runt 一模一樣；掛單＝OKX post-only、SL/TP＝每一單一張 OKX OCO（移動＝改單）；"
         "成交、出場、手續費、資金費、強平價都查 OKX；合約 OKX 槓桿設成每個帳戶最高那一層、成交後保證金補到每層U（強平價＝設計）；/stop 同 /stoprunt（BOT 不平倉）\n"
-        f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、餘額、權益＝OKX 總資產估值、可用、佔用、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|U|D|S＝每一層都下得了的最少每層U×層數，L 含 L00） ③恐懼貪婪指數＋美債10年|30年殖利率（近28天，一天一行）\n"
+        f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、資產＝OKX 總資產估值、可用、佔用、未實現(幾幣種)、資金帳戶(有錢才列)、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|U|D|S＝每一層都下得了的最少每層U×層數，L 含 L00） ③恐懼貪婪指數＋美債10年|30年殖利率（近28天，一天一行）\n"
         f"/amp 週期　振幅分析：週期 {'/'.join(AMP_TF)}，一次 {AMP_N} 根K線，照 /coins 的幣種一個一頁\n"
         "/vps VPS 狀況：CPU、限速、記憶體、硬碟；每個帳戶的 CPU、記憶體、WS 斷線、價格延遲\n"
         "/check 健檢｜/check api｜/check log\n"
