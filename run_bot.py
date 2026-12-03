@@ -106,7 +106,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.2.3"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.2.4"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -5813,33 +5813,81 @@ async def gd_stop_cmd(u, c, M):
         if L:
             await reply(u, "\n".join(L))
 
-FNG_URL = "https://api.alternative.me/fng/?limit=7"      # v9.7：Crypto Fear & Greed Index（alternative.me，免費、不用 key，每天 08:00 台灣時間更新）
+FNG_DAYS = 28                    # v20.2.4（1111 2026-12-03）：7 天改 28 天
+FNG_URL = f"https://api.alternative.me/fng/?limit={FNG_DAYS}"      # v9.7：Crypto Fear & Greed Index（alternative.me，免費、不用 key，每天 08:00 台灣時間更新）
+# v20.2.4（1111 2026-12-03）：美債殖利率 10 年、30 年（美國財政部每天收盤的公債殖利率，從 FRED 讀，免費、不用 key；美國收盤後隔天才有）
+UST_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}&cosd={d0}"
+UST_IDS = ("DGS10", "DGS30")
+UST_CACHE = {"t": 0.0, "v": None}   # 1 小時查一次就好（一天才更新一次）
 FNG_ZH = {"Extreme Fear": ("😱", "極度恐懼"), "Fear": ("😨", "恐懼"), "Neutral": ("😐", "中性"),
           "Greed": ("😊", "貪婪"), "Extreme Greed": ("🤑", "極度貪婪")}
 WEEK_ZH = "一二三四五六日"
 
 async def fng_fetch():
-    """向 alternative.me 查最近 7 天的恐懼貪婪指數（最新的在前）。回傳 [(台灣日期, 數值, 英文分級), ...]。"""
+    """向 alternative.me 查最近 FNG_DAYS 天的恐懼貪婪指數（最新的在前）。回傳 [(台灣日期, 數值, 英文分級), ...]。"""
     r = await HTTP.get(FNG_URL, timeout=10)
     rows = []
-    for d in r.json()["data"][:7]:
+    for d in r.json()["data"][:FNG_DAYS]:
         rows.append((datetime.fromtimestamp(int(d["timestamp"]), TZ8), int(d["value"]), d.get("value_classification", "")))
     if not rows:
         raise ValueError("no data")
     return rows
 
+async def ust_fetch():
+    """v20.2.4：美債 10 年、30 年殖利率（FRED 的 DGS10、DGS30＝美國財政部每天收盤的公債殖利率）。
+    回傳 {美國日期: (10年, 30年)}（只有兩個都有數字的交易日）；1 小時內用上次查的。"""
+    now = time.time()
+    if UST_CACHE["v"] and now - UST_CACHE["t"] < 3600:
+        return UST_CACHE["v"]
+    d0 = (datetime.now(TZ8) - timedelta(days=FNG_DAYS + 20)).strftime("%Y-%m-%d")
+    col = {}
+    for sid in UST_IDS:
+        r = await HTTP.get(UST_URL.format(sid=sid, d0=d0), timeout=15, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True)
+        r.raise_for_status()
+        got = {}
+        for line in r.text.strip().splitlines()[1:]:
+            k, _, v = line.partition(",")
+            try:
+                got[datetime.strptime(k.strip(), "%Y-%m-%d").date()] = float(v)
+            except ValueError:
+                continue                                    # 假日（沒有數字）
+        col[sid] = got
+    out = {d: (col["DGS10"][d], col["DGS30"][d]) for d in col["DGS10"] if d in col["DGS30"]}
+    if not out:
+        raise ValueError("no data")
+    UST_CACHE.update(t=now, v=out)
+    return out
+
+
 async def fng_lines():
-    """v9.7（1111）：/coins 最後的恐懼貪婪指數，近 7 天清單（最新在上）；查不到就一行查詢失敗。"""
-    try:
-        rows = await fng_fetch()
-    except Exception as e:
-        print("[coins] fng fail", type(e).__name__, e)
-        return ["恐懼貪婪指數 查詢失敗,稍後再試"]
-    L = ["恐懼貪婪指數(近7天)"]
-    for t, v, cls in rows:
+    """v9.7（1111）：/coins 最後的恐懼貪婪指數（最新在上）；查不到就一行查詢失敗。
+    v20.2.4（1111 2026-12-03 畫面）：28 天；同一行後面接美債 10 年|30 年殖利率：`12/03😱13極度恐懼|5.06%|5.41%`
+    （手機一行 32 個半形，所以不寫星期）；美債週末、假日、還沒公佈的日子沿用前一個交易日。"""
+    fr, ur = await asyncio.gather(fng_fetch(), ust_fetch(), return_exceptions=True)
+    if isinstance(ur, Exception):
+        print("[coins] ust fail", type(ur).__name__, ur)
+        ur = None
+    if isinstance(fr, Exception):
+        print("[coins] fng fail", type(fr).__name__, fr)
+        L = ["恐懼貪婪指數 查詢失敗,稍後再試"]
+        if ur:
+            d = max(ur)
+            L.append(f"美債10年|30年 {d:%m/%d} {ur[d][0]:.2f}%|{ur[d][1]:.2f}%")
+        return L
+    L = [f"恐懼貪婪|美債10年|30年(近{FNG_DAYS}天)"]
+    for t, v, cls in fr:
         emo, zh = FNG_ZH.get(cls, ("", cls))
-        L.append(f"{t:%m/%d}({WEEK_ZH[t.weekday()]}) {emo} {v} {zh}".replace("  ", " "))
-    return L + ["(每天 08:00 更新)"]
+        u = ""
+        if ur:
+            past = [d for d in ur if d <= t.date()]
+            u = f"|{ur[max(past)][0]:.2f}%|{ur[max(past)][1]:.2f}%" if past else "|-|-"
+        L.append(f"{t:%m/%d}{emo}{v}{zh}{u}")
+    L.append("(恐懼貪婪每天08:00更新)")
+    if ur:
+        L += ["(美債=美國收盤價,隔天早上更新)", "(沒公佈的日子沿用前一個交易日)"]
+    else:
+        L.append("(美債查詢失敗,稍後再試)")
+    return L
 
 # v20.2.1（1111 2026-11-15）：/coins（和 /amp）的幣種清單＝1111 給的 18 個，固定（不再看 symbols.json、COINS_ADD、COINS_HIDE）。
 #   1111 寫 AREOUSDT＝AEROUSDT（OKX 沒有 AREO；AERO-USDT-SWAP 交易中）。新加的 FET（每張 10、最高 20X）、WIF（每張 1、50X）2026-11-15 查過 OKX 交易中。
@@ -6295,7 +6343,7 @@ async def cmd_menu(u, c):
         "撤掉那個方向的掛單、不再掛新單；持倉照規則（SL/TP 照常移動）跑到出場為止，出場完通知；剩下的方向全停＝策略結束（BOT 不平倉）\n"
         "/run 幣種 方向 每層U 埋伏點%（v19.0 實盤，OKX 真的下單）：規則跟 /runt 一模一樣；掛單＝OKX post-only、SL/TP＝每一單一張 OKX OCO（移動＝改單）；"
         "成交、出場、手續費、資金費、強平價都查 OKX；合約 OKX 槓桿設成每個帳戶最高那一層、成交後保證金補到每層U（強平價＝設計）；/stop 同 /stoprunt（BOT 不平倉）\n"
-        f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、餘額、權益＝OKX 總資產估值、可用、佔用、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|U|D|S＝每一層都下得了的最少每層U×層數，L 含 L00） ③恐懼貪婪指數\n"
+        f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、餘額、權益＝OKX 總資產估值、可用、佔用、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|U|D|S＝每一層都下得了的最少每層U×層數，L 含 L00） ③恐懼貪婪指數＋美債10年|30年殖利率（近28天，一天一行）\n"
         f"/amp 週期　振幅分析：週期 {'/'.join(AMP_TF)}，一次 {AMP_N} 根K線，照 /coins 的幣種一個一頁\n"
         "/vps VPS 狀況：CPU、限速、記憶體、硬碟；每個帳戶的 CPU、記憶體、WS 斷線、價格延遲\n"
         "/check 健檢｜/check api｜/check log\n"
@@ -6393,7 +6441,7 @@ async def _post_init(app):
     #   （週期改列 /timeframe；/tf 照樣可以打）
     CMDS = [BotCommand("status", "現況"),
             BotCommand("summary", "本日戰報（runt）"),
-            BotCommand("coins", "帳戶＋幣種＋恐懼貪婪指數"),
+            BotCommand("coins", "帳戶＋幣種＋恐懼貪婪＋美債"),
             BotCommand("run", "實盤網格（OKX 真的下單）"),       # v19.0
             BotCommand("stop", "停止run｜幣種 方向"),
             BotCommand("runt", "網格（模擬，不下單）"),           # v15.0
