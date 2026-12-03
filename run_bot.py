@@ -106,7 +106,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.2.8"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.2.9"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -592,7 +592,7 @@ def align(px, tick, d):
 # ---------- Telegram（旁路：永不阻塞交易） ----------
 _BG = set()
 TG_LIM = 3800      # v10.0（1111）：Telegram 單則上限 4096 字，超過整則被拒收（o2222o 組數多時 /status 沒有回應）→ 每則最多 3800 字，太長自動分頁
-TG_SEP = "━━━━━━━━━━"
+TG_SEP = "━" * 15                       # v20.2.9（1111 2026-12-03）：所有分隔線 15 個 ━（＝30 個半形）
 
 TG_EMO = 95        # v12.7（1111 2026-10-13）：/status 每一則最多 95 個 emoji（Telegram 手機版一則只用自己的圖案畫前 100 個，超過的用手機內建圖案 → 🛜 變黃、📣 變紅）
 
@@ -645,7 +645,7 @@ def tg_pack(title, blocks, tail=(), lim=TG_LIM, emo=None):
     return ["\n".join([f"{title}({i}/{len(pages)})"] + p) for i, p in enumerate(pages, 1)]
 
 def tg_sep(ln):
-    """v20.0.1：這一行是不是分隔線（━ 連起來至少 10 個；/summary 分幣種用 14 個）。"""
+    """v20.0.1：這一行是不是分隔線（━ 連起來至少 10 個；v20.2.9 起都是 15 個）。"""
     return len(ln) >= 10 and set(ln) == {"━"}
 
 def tg_split(t, lim=TG_LIM):
@@ -813,14 +813,14 @@ def _check_health_lines():
         live = sum(len(gd_held(G)) for G in RD.values())
         ago = time.time() - RG_SYNC["t"] if RG_SYNC["t"] else None
         ico = "🟢" if ago is not None and ago < 5 else "🔴"
-        out.append(f"{ico} run實盤　{len(RD)} 個幣種｜持倉 {live} 單｜OKX對帳 " + (f"{ago:.1f}秒前" if ago is not None else "還沒有")
+        out.append(f"{ico} run　{len(RD)} 個幣種｜持倉 {live} 單｜OKX對帳 " + (f"{ago:.1f}秒前" if ago is not None else "還沒有")
                    + f"｜私有WS {'✅' if any(RG_WS.values()) else '❌'}")
     else:                                                  # v20.1.1（1111）：沒有 /run 也顯示一行
-        out.append("🟢 run實盤　0 個幣種｜持倉 0 單")
+        out.append("🟢 run　0 個幣種｜持倉 0 單")
     if RD_HOLD:
-        out.append(f"🔴 run實盤　{len(RD_HOLD)} 個幣種重開後還沒恢復（BOT 每 10 秒再試）")
+        out.append(f"🔴 run　{len(RD_HOLD)} 個幣種重開後還沒恢復（BOT 每 10 秒再試）")
     live = sum(len(gd_held(G)) for G in GD.values())     # v15.0：/runt 網格
-    out.append(f"🟢 runt　　{len(GD)} 個幣種｜持倉 {live} 單")
+    out.append(f"🟢 runt　{len(GD)} 個幣種｜持倉 {live} 單")   # v20.2.9：run 的「實盤」拿掉 → runt 後面也只空一格
     out.append(f"{'🟢' if not DIAG_ERR else '🟡'} 異常　　{len(DIAG_ERR)} 筆（緩衝共 {len(DIAG)} 行）")
     return out
 
@@ -858,7 +858,7 @@ RT_LAT      = 0.018         # 送單時間（秒）＝VPS 到 OKX 實測平均 1
 RT_REST_GAP = 1.0           # WS 斷線時，一次查全部的現價最快 1 秒一次（v12.5：每個帳戶一次，不再每組各查；6 個帳戶共用 REST 額度 20 次/2 秒）
 RT_SAVE_SEC = 10            # 改價次數每 10 秒存檔一次
 RT_BG = set()               # 背景工作（保留參照，避免中途被回收）
-RT_SEP = "━━━━━━━━━━"
+RT_SEP = "━" * 15                       # v20.2.9（1111 2026-12-03）：所有分隔線 15 個 ━（＝30 個半形；v20.2.8 以前 10 個）
 
 
 def rt_bg(coro):
@@ -1358,6 +1358,7 @@ class GMode:
     規則、畫面共用 gd_ 函式；一組用 G["real"] 分（gd_M）。"""
     def __init__(self, cmd, stop, D, hold, real, tag, file_var, logf):
         self.cmd, self.stop, self.D, self.hold, self.real, self.tag = cmd, stop, D, hold, real, tag
+        self.ltag = "實盤 " if real else ""              # v20.2.9：只給 journal（print）分 /run、/runt；畫面用 tag（"" ）
         self._file, self._logf = file_var, logf
 
     @property
@@ -1369,7 +1370,7 @@ class GMode:
         return self._logf()
 
 GSIM  = GMode("runt", "stoprunt", GD, GD_HOLD, False, "", "GD_FILE", lambda: SIM.logf)
-GREAL = GMode("run", "stop", RD, RD_HOLD, True, "實盤 ", "RG_FILE", lambda: RG_LOG_FILE)
+GREAL = GMode("run", "stop", RD, RD_HOLD, True, "", "RG_FILE", lambda: RG_LOG_FILE)   # v20.2.9（1111 2026-12-03）：畫面的「實盤 」拿掉（journal 照舊，ltag）
 
 
 def gd_M(G):
@@ -2560,7 +2561,7 @@ def gd_xend(G, send, now):
         return
     G["xdone"] = (G.get("xdone") or "") + xs
     send("\n".join(gd_xdone_lines(G, xs, now)))
-    print(f"[grid] {gd_M(G).tag}{G['sym']} {xs} 停止 → 全部出場（其他方向繼續 {gd_ondirs(G)}）")
+    print(f"[grid] {gd_M(G).ltag}{G['sym']} {xs} 停止 → 全部出場（其他方向繼續 {gd_ondirs(G)}）")
     gd_save_soon()
 
 
@@ -2655,7 +2656,7 @@ def gd_running(M=None):
     return ["進行中:"] + ([gd_status_line(G) for G in sorted(M.D.values(), key=lambda G: G["sym"])] or [f"目前沒有進行中的 {M.cmd}"])
 
 # ---------- /summary ----------
-GD_SUM_SEP = "━" * 14                                      # v20.0.1（1111 2026-10-26 畫面）：/summary 分幣種的分隔線拉長
+GD_SUM_SEP = RT_SEP                                        # v20.2.9：跟所有分隔線一樣 15 個（v20.0.1～v20.2.8 /summary 分幣種 14 個）
 GD_SUM_MK  = "💛"                                          # v20.0.1（1111 2026-10-26 畫面）：/summary 分幣種 每個幣種名稱前面
 
 def gd_recs(d, M=None):
@@ -2871,7 +2872,7 @@ def gd_events(G, send):
         G["pos"].remove(p)
         m = gd_money(G, p, p["out"][1])
         gd_done(G, p, m)
-        print(f"[grid] 出場 {gd_M(G).tag}{G['sym']} {gd_nm(p['kind'], p['k'])} {p['out'][2]} @{p['out'][1]} 淨{m['netu']}")
+        print(f"[grid] 出場 {gd_M(G).ltag}{G['sym']} {gd_nm(p['kind'], p['k'])} {p['out'][2]} @{p['out'][1]} 淨{m['netu']}")
         if p["out"][2] == "強平":
             liqs.setdefault((gd_grp(p), gd_blk(p["k"])), []).append((p, m))   # v18.0：每個帳戶的 S、D 各自一則
         else:
@@ -5492,7 +5493,7 @@ async def rg_recover(app):
     chat = next((d.get("chat") for d in data if d.get("chat")), None) or CHAT_ID
     L = []
     if names:
-        L += [f"{E.BOT} run實盤 已自動恢復(bot 重開)"] + names + ["以 OKX 為準對帳:關機期間的成交、出場、手動平倉會補上、補通知"]
+        L += [f"{E.BOT} run 已自動恢復(bot 重開)"] + names + ["以 OKX 為準對帳:關機期間的成交、出場、手動平倉會補上、補通知"]
     if bad:
         L += [f"{E.WARN} 以下這次沒查到 OKX,沒有清掉(存檔保留),BOT 每 10 秒再試,恢復了會再通知:"] + bad
     if L and chat:
@@ -5573,7 +5574,7 @@ async def cmd_run(u, c):
 def gd_ask_text(M):
     """/runt、/run 的參數說明（v19.0：/run 第一行多「實盤」）。"""
     t = GD_ASK.replace("/runt", f"/{M.cmd}")
-    return (f"{E.WARN} 實盤:OKX 真的下單\n" + t) if M.real else t
+    return (f"{E.WARN} OKX 真的下單\n" + t) if M.real else t
 
 async def gd_cmd(u, c, M):
     global CHAT_ID; CHAT_ID = u.effective_chat.id
@@ -5651,7 +5652,7 @@ async def gd_cmd(u, c, M):
     gd_start(c.application, G)
     if M.real and G.get("o00"):
         rg_go_place(G, "o00", G["o00"])                    # v19.0：L00 送 OKX
-    print(f"[grid] 開始 {M.tag}{gd_head(G)} 埋伏 {p['off']}%")
+    print(f"[grid] 開始 {M.ltag}{gd_head(G)} 埋伏 {p['off']}%")
     await reply(u, "\n".join(gd_start_lines(G, mpx, now, info)))
 
 def gd_stop_one(G, now):
@@ -5698,7 +5699,7 @@ def gd_stop_end(G, send, now):
     gd_stop_drop(G)
     if G.get("real"):
         rt_bg(rg_leftover(G))                              # v19.0：OKX 上還有 /run 留下的單 → 撤掉、通知
-    print(f"[grid] 停止中 → 全部出場,結束 {gd_M(G).tag}{gd_head(G)}")
+    print(f"[grid] 停止中 → 全部出場,結束 {gd_M(G).ltag}{gd_head(G)}")
 
 async def gd_amt_change(u, G, amt, retry):
     """v18.4（1111 2026-10-21 畫面）：/runt 幣種 每層U（進行中的幣）＝改每層U：原點、格子、槓桿、強平價都不動；
@@ -5771,7 +5772,7 @@ async def gd_amt_change(u, G, amt, retry):
     vs = rn_pad([f"{v:.2f}U" if v is not None else "查不到" for _, v in rows])
     L += ["", "資金(OKX 可用)" if real else "資金(模擬從真的可用扣)"] + [f"{a} 可用 {x}" + (f"|約夠{int(v // amt)}層" if v is not None else "")
                                                                 for (a, v), x in zip(rows, vs)]
-    print(f"[grid] 改每層U {gd_M(G).tag}{sym} {old}→{amt}")
+    print(f"[grid] 改每層U {gd_M(G).ltag}{sym} {old}→{amt}")
     await reply(u, "\n".join(L + ["", f"時間:{hhmmss()}"]))
 
 async def cmd_stoprunt(u, c):
@@ -5990,11 +5991,11 @@ async def cmd_coins(u, c):
       ＝那一邊每一層都下得了的最少每層U（0.1U 一級）× 層數＝那一邊全部持倉要準備的錢（L 含 L00＝34 單；v18.0 S、D 照新的槓桿算，錢分在三個帳戶）。"""
     fng = asyncio.ensure_future(fng_lines())                 # v9.7：恐懼貪婪指數跟幣種一起查
     accts = [(a, "") for a in list(GD_XACCT) + ([ACCT] if ACCT not in GD_XACCT else [])]   # v20.0：每個 bot 都列 5 個帳戶（o6666o 多列自己）
-    P1 = [f"{E.BOT} OKX原K｜{ACCT}", "事件：幣種清單（即時）", "", "━━━━━━━━━━"]   # v20.0.6（1111 畫面）：分隔線上面空一行
+    P1 = [f"{E.BOT} OKX原K｜{ACCT}", "事件：幣種清單（即時）", "", RT_SEP]   # v20.0.6（1111 畫面）：分隔線上面空一行
     fd_sim_read()                                          # v20.0.4：別的 bot 的模擬佔用、已實現、未實現（跟 /status 一樣）
     for i, (a, tag) in enumerate(accts):
-        P1 += (["━━━━━━━━━━"] if i else []) + await coins_acct_lines(a, tag)
-    P1 += ["━━━━━━━━━━"] + coins_fee_lines([a for a, _ in accts])   # v20.0.6：費率只寫一次，放最下面
+        P1 += ([RT_SEP] if i else []) + await coins_acct_lines(a, tag)
+    P1 += [RT_SEP] + coins_fee_lines([a for a, _ in accts])   # v20.0.6：費率只寫一次，放最下面
     await reply(u, "\n".join(P1))                         # ① 兩個帳戶（先送，幣種算好再送 ②）
     on = coins_list()                                       # v11.1：跟 /amp 共用；v20.2.1：固定 18 個（COINS_LIST）
     if not await okx_specs_all():
@@ -6051,7 +6052,7 @@ async def cmd_coins(u, c):
         pages.append(cur)
     for pg in pages:
         await reply(u, "\n".join(pg))
-    await reply(u, "\n".join(await fng + ["━━━━━━━━━━", f"時間：{hhmmss()}"]))   # ③ 恐懼貪婪指數
+    await reply(u, "\n".join(await fng + [RT_SEP, f"時間：{hhmmss()}"]))   # ③ 恐懼貪婪指數
 
 # v15.1（1111 2026-10-18）：/timeframe（/tf）拿掉；/amp 自己帶週期。ACCOUNT_TF 留著固定 5m（舊 /runt、/run 埋伏通知的對齊用）。
 
@@ -6353,7 +6354,7 @@ async def cmd_amp(u, c):
 async def cmd_menu(u, c):
     """/menu 說明。v17.0（1111 2026-10-19）：舊 /run、/stop、接續帳戶拿掉；/runt 照實盤規則。v18.0：新策略。"""
     arm = f"最高毛利率 >做多(L、U、D){GD_LONG_ARM:.2f}%／做空(S){RN_ARM:.2f}% 第一次設 SL/TP："
-    await reply(u, f"{E.BOT} OKX原K｜{ACCT} {VERSION}\n使用說明\n━━━━━━━━━━\n"
+    await reply(u, f"{E.BOT} OKX原K｜{ACCT} {VERSION}\n使用說明\n{RT_SEP}\n"
         "/status 所有 /runt（模擬網格）現況；最上面 資金(模擬)＝每個帳戶 可用|佔用\n"
         "/summary 本日戰報（總表＋分幣種）；每天 00:00 自動發前一天的\n"
         "/runt 幣種 方向 每層U 埋伏點%（模擬，不下單）：固定原點隱形網格＝💰現貨做多＋🈴合約做空、做多\n"
@@ -6370,7 +6371,7 @@ async def cmd_menu(u, c):
         f"之後 SL＝現價−{RN_SL_DIST:.2f}%（每秒 {round(1 / RN_SL_STEP)} 次）、TP＝現價+{RN_TP_DIST:.2f}%（{pct(RN_TP_STEP)} 秒 1 次），都只往獲利方向移動；"
         f"SL 最低 +{RN_SL_MIN:.2f}%；碰到＝市價出場；現貨只賣那一層\n"
         "　每層U：現貨每層買 U、合約每層保證金 U\n"
-        "　照實盤規則：數量照 OKX 單位往下取（合約保證金照樣每層U）；下的時候檢查 帳戶模式、雙向持倉、那個幣五個帳戶都沒有現貨、合約持倉、掛單、"
+        "　照 /run 的規則：數量照 OKX 單位往下取（合約保證金照樣每層U）；下的時候檢查 帳戶模式、雙向持倉、那個幣五個帳戶都沒有現貨、合約持倉、掛單、"
         "每一邊的第一層下不下得了、可用夠不夠，不過就擋並告訴你怎麼改（後面每層U 不夠的層＝自動用那一層的最低金額，不擋）；"
         "資金＝真的可用 − 6 個 bot 的模擬佔用 ＋ 模擬已實現（每分鐘讀 OKX、每 5 秒共用），不夠那一張不掛；"
         "手續費照帳戶費率、現貨買進從幣扣（零頭留在帳戶）；post-only 一掛就會成交＝被取消、下一拍重算；換格先撤單、確認撤掉再掛；"
@@ -6379,13 +6380,13 @@ async def cmd_menu(u, c):
         "　v18.4 改每層U（進行中的幣）：/runt 幣種 每層U（例 /runt WLDUSDT 3U）：原點、槓桿、強平價不動；抱著的單照原本的金額；掛單撤掉換成新的金額；之後新掛的都用新的\n"
         "/stoprunt 幣種 方向｜all 方向　停止 /runt（方向一定要打，例 /stoprunt SUIUSDT S＝只停 S、其他方向照跑；SUIUSDT LSUD＝全停）："
         "撤掉那個方向的掛單、不再掛新單；持倉照規則（SL/TP 照常移動）跑到出場為止，出場完通知；剩下的方向全停＝策略結束（BOT 不平倉）\n"
-        "/run 幣種 方向 每層U 埋伏點%（v19.0 實盤，OKX 真的下單）：規則跟 /runt 一模一樣；掛單＝OKX post-only、SL/TP＝每一單一張 OKX OCO（移動＝改單）；"
+        "/run 幣種 方向 每層U 埋伏點%（OKX 真的下單）：規則跟 /runt 一模一樣；掛單＝OKX post-only、SL/TP＝每一單一張 OKX OCO（移動＝改單）；"
         "成交、出場、手續費、資金費、強平價都查 OKX；合約 OKX 槓桿設成每個帳戶最高那一層、成交後保證金補到每層U（強平價＝設計）；/stop 同 /stoprunt（BOT 不平倉）\n"
         f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、資產＝OKX 總資產估值、可用、佔用、未實現(幾幣種)、資金帳戶(有錢才列)、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|U|D|S＝每一層都下得了的最少每層U×層數，L 含 L00） ③恐懼貪婪指數＋美債10年|30年殖利率（近28天，一天一行）\n"
         f"/amp 週期　振幅分析：週期 {'/'.join(AMP_TF)}，一次 {AMP_N} 根K線，照 /coins 的幣種一個一頁\n"
         "/vps VPS 狀況：CPU、限速、記憶體、硬碟；每個帳戶的 CPU、記憶體、WS 斷線、價格延遲\n"
         "/check 健檢｜/check api｜/check log\n"
-        f"━━━━━━━━━━\n行情 WS {ws_status()}")
+        f"{RT_SEP}\n行情 WS {ws_status()}")
 
 async def cmd_unknown(u, c):
     await reply(u, f"{E.BOT} 指令無法辨識：{u.message.text}\n請用 /menu")
@@ -6480,7 +6481,7 @@ async def _post_init(app):
     CMDS = [BotCommand("status", "現況"),
             BotCommand("summary", "本日戰報（runt）"),
             BotCommand("coins", "帳戶＋幣種＋恐懼貪婪＋美債"),
-            BotCommand("run", "實盤網格（OKX 真的下單）"),       # v19.0
+            BotCommand("run", "網格（OKX 真的下單）"),       # v19.0
             BotCommand("stop", "停止run｜幣種 方向"),
             BotCommand("runt", "網格（模擬，不下單）"),           # v15.0
             BotCommand("stoprunt", "停止runt｜幣種 方向"),
