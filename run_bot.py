@@ -22,6 +22,7 @@
 """
 import sys, hmac, base64, hashlib, json, time, asyncio, os, re, builtins, socket, uuid, shutil
 from collections import deque
+from bisect import bisect_left, bisect_right
 from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING, ROUND_HALF_UP, ROUND_DOWN
 from datetime import datetime, timezone, timedelta
 import httpx
@@ -106,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.2.14"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.2.15"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -3086,7 +3087,7 @@ def gd_save():
             os.makedirs(os.path.dirname(M.file), exist_ok=True)
             tmp = M.file + ".tmp"
             with open(tmp, "w") as f:
-                json.dump(data, f, ensure_ascii=False)
+                f.write(json.dumps(data, ensure_ascii=False))   # v20.2.15：json.dumps（C 編碼器，比 json.dump 快約 3 倍，寫出來的內容一模一樣）
             os.replace(tmp, M.file)
         except Exception as e:
             print("[grid] save fail", M.cmd, e)
@@ -4263,6 +4264,31 @@ def rg_onokx(o):
     """這張單在 OKX 上（或正在送）。"""
     return bool(o.get("oid") or o.get("busy") or o.get("clid"))
 
+def rg_tbl(G, s, kd):
+    """v20.2.15（1111 2026-12-04 o1111o CPU 37%「改」）：這個位置（sp、S、D）可以掛的格子，照 k 由小到大＝價格由低到高，
+    跟每一格的價格（gd_lp）。原點、範圍（gd_rng：層數、停掉的方向）沒變就不重算 → rg_hang 每 0.25 秒不用再把 50 層全部算一遍。"""
+    r = gd_rng(G, s)
+    key = (G["org"]["px"], s, r.start, r.stop) if isinstance(r, range) else (G["org"]["px"], s, None, None)
+    c = G.setdefault("ltb", {})
+    t = c.get(s)
+    if t is None or t[0] != key:
+        ks = list(r)
+        t = c[s] = (key, ks, [gd_lp(G, kd, k) for k in ks])
+    return t[1], t[2]
+
+def rg_pick(ks, lps, held, px, buy):
+    """v20.2.15：現價下面（買：現貨、D）／上面（賣：S）最近一格、沒有持倉的那一格（k, 價格），沒有＝None。
+    跟以前每一格掃一遍一樣：買＝價格 < 現價裡 k 最大的；賣＝價格 > 現價裡 k 最小的（格子價格照 k 由低到高）。"""
+    if buy:
+        i = bisect_left(lps, px) - 1
+        while i >= 0 and ks[i] in held:
+            i -= 1
+        return (ks[i], lps[i]) if i >= 0 else None
+    i = bisect_right(lps, px)
+    while i < len(ks) and ks[i] in held:
+        i += 1
+    return (ks[i], lps[i]) if i < len(ks) else None
+
 def rg_hang(G, now):
     """掛單（每 0.25 秒）：跟 /runt 的 gd_hang 同一套（3 個位置、現價上下最近一格沒有持倉的、換格），差別：
     換格＝送撤單，OKX 確認撤掉了（rg_sync）下一拍才掛新的；可用＝OKX 真的可用；被拒、post-only 被取消 → 冷卻後重算。"""
@@ -4318,16 +4344,8 @@ def rg_hang(G, now):
             rg_cancel(G, cur)                              # 部分成交、價格又離開掛單價 → 剩下的撤掉，成交的部分＝一單（照比例），照常管理
             continue
         held = {p["k"] for p in G["pos"] if p["kind"] == kd and not p["out"] and not p.get("tiny")}   # v20.1.5：未滿的層照樣再掛（補滿）
-        buy = s != "S"
-        best = None
-        for k in gd_rng(G, s):
-            if k in held:
-                continue
-            lp = gd_lp(G, kd, k)
-            if buy and lp < px and (best is None or k > best[0]):
-                best = (k, lp)
-            elif not buy and lp > px and (best is None or k < best[0]):
-                best = (k, lp)
+        ks, lps = rg_tbl(G, s, kd)                         # v20.2.15：格子價格表＋直接找（結果跟以前一格一格掃一樣）
+        best = rg_pick(ks, lps, held, px, s != "S")
         if best is not None and cur is not None and cur["k"] == best[0]:
             continue
         if best is None or cur is not None or fd_halt(gd_kacct(kd, best[0])):
@@ -4367,7 +4385,8 @@ def rg_rules(G, now):
         q = G.setdefault("amd", {}).setdefault(a, deque())
         while q and now - q[0] >= GD_AMEND_WIN:
             q.popleft()
-        ps.sort(key=lambda x: abs(x[1] - (x[0]["sl"] or x[0]["ent"])))
+        if len(ps) > GD_AMEND_N - len(q):                  # v20.2.15：單數沒超過剩下的額度＝每一張都送得到，不用排「離現價最近的先送」
+            ps.sort(key=lambda x: abs(x[1] - (x[0]["sl"] or x[0]["ent"])))
         for p, px in ps:
             if (p.get("abusy") or p.get("acl_wait") or p.get("x_pend") or p.get("acx_pend") or now < p.get("t_amd", 0)
                     or now < RG_HOLD["until"]):
