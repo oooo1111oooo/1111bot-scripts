@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.4.5"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.4.6"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -2505,7 +2505,7 @@ def gd_status_lines(G, now, det=True):
     ps = gd_held(G)
     pxs = gd_pxs(G)
     L = [f"📣{'持倉' if ps else '埋伏'} {gd_M(G).tag}{gd_head(G)}", f"▶️{gd_md(G['t_run'])}起|{rn_hold(now - G['t_run'])}",   # v16.1（1111）：開始→起
-         ] + (["🚦停止中(不再掛單,持倉跑到出場為止)"] if G.get("stop") else gd_xtxt(G)) \
+         ] + (["🚦停止中(不掛單,到出場結束)"] if G.get("stop") else gd_xtxt(G)) \
         + ([] if G["has"]["L"] and (gd_on(G, "L") or gd_l00_row(G)) else [gd_org_txt(G)])   # v20.2.0：L 停了、L00 也出場了 → 留原點那一行
     # v18.0：拿掉 🈴D層在 o2222o 執行；v18.5 停止中；v20.0.3（1111 2026-10-27 畫面）：有 L 拿掉 🩵原點 那一行（L00 那一列後面 🩵 就是原點）；沒有 L 沒有 L00 那一列，留著
     rows = [(p["ent"], 0 if p["kind"] == "sw" else 1, "pos", p) for p in ps]
@@ -2631,9 +2631,10 @@ def gd_xrun(G):
 
 
 def gd_xtxt(G):
-    """v20.2.0（1111 2026-11-15 畫面）：/status 標題下面：🚦S 停止中(不再掛單,持倉跑到出場為止)／🛑S 已停止。"""
+    """v20.2.0（1111 2026-11-15 畫面）：/status 標題下面：🚦S 停止中(不再掛單,持倉跑到出場為止)／🛑S 已停止。
+    v20.4.6（1111 2026-12-08 畫面「改」）：🚦S 停止中(不掛單,到出場結束)（整個幣停止中那一行一起改）。"""
     run, done = gd_xrun(G), G.get("xdone") or ""
-    return ([f"🚦{run} 停止中(不再掛單,持倉跑到出場為止)"] if run else []) + ([f"🛑{done} 已停止"] if done else [])
+    return ([f"🚦{run} 停止中(不掛單,到出場結束)"] if run else []) + ([f"🛑{done} 已停止"] if done else [])
 
 
 def gd_l00_row(G):
