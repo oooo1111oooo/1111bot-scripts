@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.4.3"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.4.4"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -717,35 +717,55 @@ async def _reply_long(u, head, lines, tail):
         await reply(u, m)
 
 
+ST_SEC = 30                 # v20.4.4（1111 2026-12-08）：/status 沒打參數 → 等 30 秒（/run 那些照舊 WAIT_SEC 60 秒）
+ST_ASK = ["📝 請輸入 /status 參數",                       # v20.4.4（1111 2026-12-08 畫面「改」）
+          "(直接打參數,不用打 /status)",
+          "例:all(全部幣種)",
+          "   STRKUSDT(只看這個幣)",
+          "   all details(全部,含明細)",
+          "   STRKUSDT details"]
+ST_HINT = "all"
+
+def st_running():
+    """/status 等你輸入時列的進行中（/run、/runt 一起，一行 3 個，32 個半形以內）。"""
+    run = sorted(set(RD) | set(GD))
+    if not run:
+        return ["目前沒有進行中的幣種"]
+    return [f"進行中 {len(run)} 個:"] + ["、".join(run[i:i + 3]) for i in range(0, len(run), 3)]
+
+
 async def cmd_status(u, c):
     """/status：v11.7（1111）一個幣種一段（rn_coin_lines：L、S 合在一起、一個原點、S 的單／現價／L 的單；損益、資金費率不列）。
     v10.0：太長分頁，一段不切開。v10.8：舊 /run 的部分拿掉。
-    v12.7（1111 2026-10-13）：每一則最多 95 個 emoji（超過換下一則），每個幣種都用 Telegram 自己的圖案（🛜 藍色、📣 黃色）。"""
+    v12.7（1111 2026-10-13）：每一則最多 95 個 emoji（超過換下一則），每個幣種都用 Telegram 自己的圖案（🛜 藍色、📣 黃色）。
+    v20.4.4（1111 2026-12-08 畫面「改」）：一定要打參數：/status all｜幣種 [details]；沒打＝等你輸入 30 秒（跟 /run 一樣），打錯＝回原因、繼續等。
+    沒打 details＝每一層、累計每一格不列（現價後面寫掛著單的層）；打 details＝完整明細（＝v20.4.3 的 /status、/status 幣種）。
+    all＝最上面資金（每個帳戶一段）＋全部幣種；幣種＝只列那個幣（資金不列）。"""
     global CHAT_ID; CHAT_ID = u.effective_chat.id
     now = time.time()
-    a = [x.strip().upper() for x in (getattr(c, "args", None) or []) if x.strip()]
-    if a:                                                  # v20.4.1（1111 2026-12-07 畫面「改」）：/status 幣種＝只列那個幣（資金那幾段不列）
-        sym = a[0] if a[0].endswith("USDT") else a[0] + "USDT"   # 只打 STRK＝STRKUSDT
+    a = [x.strip() for x in (getattr(c, "args", None) or []) if x.strip()]
+    if not a:
+        await ask(u, "status", cmd_status, "\n".join(ST_ASK + [RT_SEP] + st_running() + [f"({ST_SEC}秒沒輸入自動取消)"]), ST_HINT, sec=ST_SEC); return
+    retry = lambda m, h=" ".join(a): ask(u, "status", cmd_status, "\n".join([f"{E.WARN} /status {h}"] + m + [RT_SEP] + st_running()), ST_HINT, sec=ST_SEC)
+    if len(a) > 2:
+        await retry(["參數最多 2 個", "請重新輸入(例 all details)"]); return
+    if len(a) == 2 and a[1].lower() != "details":
+        await retry(["第2個參數只能打 details", "請重新輸入(例 all details)"]); return
+    det = len(a) == 2
+    w = a[0].upper()
+    if w == "ALL":
+        blocks = [[RT_SEP] + b for b in fd_status_blocks()] if (RD or GD) else []   # v20.0.5（1111 2026-10-30）：最上面 資金＝跟 /coins 一樣的畫面（每個帳戶一段）
+        for G in sorted(RD.values(), key=lambda G: G["sym"]):   # v19.0：/run 實盤在前
+            blocks.append([RT_SEP] + gd_status_lines(G, now, det))
+        for G in sorted(GD.values(), key=lambda G: G["sym"]):   # v15.0：/runt 網格，一個幣種一段（gd_status_lines）
+            blocks.append([RT_SEP] + gd_status_lines(G, now, det))
+        blocks = blocks or [[RT_SEP, "目前沒有進行中的幣種"]]
+    else:                                                  # v20.4.1（1111 2026-12-07 畫面「改」）：/status 幣種＝只列那個幣（資金那幾段不列）
+        sym = w if w.endswith("USDT") else w + "USDT"      # 只打 STRK＝STRKUSDT
         gs = [M.D[sym] for M in (GREAL, GSIM) if sym in M.D]   # /run 在前、/runt 在後（兩個都在跑＝兩段）
         if not gs:
-            run = sorted(set(RD) | set(GD))
-            L = [f"{E.WARN} /status {sym}", f"{sym} 沒有在跑"]
-            if run:
-                L.append(f"進行中 {len(run)} 個:")
-                L += ["、".join(run[i:i + 3]) for i in range(0, len(run), 3)]   # 一行 3 個（32 個半形以內）
-            else:
-                L.append("目前沒有進行中的幣種")
-            await reply(u, "\n".join(L)); return
-        for part in tg_pack(f"❇️ status｜{ACCT}", [[RT_SEP] + gd_status_lines(G, now) for G in gs],
-                            [RT_SEP, f"時間:{hhmmss()}|{VERSION}"], emo=TG_EMO):
-            await reply(u, part)
-        return
-    blocks = [[RT_SEP] + b for b in fd_status_blocks()] if (RD or GD) else []   # v20.0.5（1111 2026-10-30）：最上面 資金＝跟 /coins 一樣的畫面（每個帳戶一段）
-    for G in sorted(RD.values(), key=lambda G: G["sym"]):  # v19.0：/run 實盤在前
-        blocks.append([RT_SEP] + gd_status_lines(G, now))
-    for G in sorted(GD.values(), key=lambda G: G["sym"]):  # v15.0：/runt 網格，一個幣種一段（gd_status_lines）
-        blocks.append([RT_SEP] + gd_status_lines(G, now))
-    blocks = blocks or [[RT_SEP, "目前沒有進行中的幣種"]]
+            await retry([f"{sym} 沒有在跑", "請重新輸入(例 all、STRKUSDT)"], " ".join([sym] + a[1:])); return
+        blocks = [[RT_SEP] + gd_status_lines(G, now, det) for G in gs]
     for part in tg_pack(f"❇️ status｜{ACCT}", blocks, [RT_SEP, f"時間:{hhmmss()}|{VERSION}"], emo=TG_EMO):   # v12.7：每一則最多 95 個 emoji
         await reply(u, part)
 
@@ -2378,11 +2398,12 @@ def gd_acc_liq(G, ks, pxs):
     d = {nm: v for nm, v in d.items() if v is not None}
     return dict(zip(d, rn_pad(list(d.values()))))
 
-def gd_acc_lines(G, pxs, liq=False, status=False, brief=False):
+def gd_acc_lines(G, pxs, liq=False, status=False, brief=False, cells=True):
     """出場通知的累計（從 /runt 開始）：每一格（S → U → L，各自價格由高到低）→ 毛損益／手續費／(資金費)／淨損益 → 持倉損益。
     毛損益%、手續費%＝合計 U ÷ 每層U；淨損益%＝每一格的淨利率%相加（跟 /status 一樣）。
     v18.5.1：liq＝出場通知：每個帳戶最下面那一格 S 後面寫 🔴 距離強平（gd_acc_liq）。
-    v20.4.2（1111 2026-12-08 畫面）：brief＝出場通知：每一格（S16🟰…）不列；毛損益／手續費／(資金費)／淨損益 → 持倉損益 → 累計💚N單(… 開始)。"""
+    v20.4.2（1111 2026-12-08 畫面）：brief＝出場通知：每一格（S16🟰…）不列；毛損益／手續費／(資金費)／淨損益 → 持倉損益 → 累計💚N單(… 開始)。
+    v20.4.4（1111 2026-12-08 畫面）：cells=False＝/status 沒打 details：每一格不列（累計💚N單 → 毛損益…），強平通知用 brief。"""
     A = G["agg"]
     ks = sorted(A, key=gd_nm_key)
     n = sum(A[k]["n"] for k in ks)
@@ -2408,7 +2429,7 @@ def gd_acc_lines(G, pxs, liq=False, status=False, brief=False):
     rd = gd_acc_liq(G, ks, pxs) if liq else {}
     cs = [c + (f"🔴{rd[k]}" if k in rd else "") for k, c in zip(ks, cs)]
     if status:                                             # v20.0.3（1111 2026-10-27 畫面）/status：每一格 → 最後一行 累計🟰19單(… 開始)；拿掉 損益 那一行
-        L = [f"{k}🟰{c}" for k, c in zip(ks, cs)] + [f"累計💚{n}單({gd_md(G['t_run'])} 開始)"]   # v20.0.7（1111 2026-10-30）：🟰 改 💚
+        L = ([f"{k}🟰{c}" for k, c in zip(ks, cs)] if cells else []) + [f"累計💚{n}單({gd_md(G['t_run'])} 開始)"]   # v20.0.7（1111 2026-10-30）：🟰 改 💚
     else:
         L = ([f"{k}🟰{c}" for k, c in zip(ks, cs)]                                        # 每一格 U01🟰1單+0.38%
              + [f"累計💚{n}單({gd_md(G['t_run'])} 開始)"])   # v20.1.6（1111 2026-11-07 畫面）：累計 放到每一格下面；損益 拿掉（下面有淨損益）；v20.1.7 加 💚（跟 /status 一樣）
@@ -2439,26 +2460,24 @@ def gd_exit_lines(G, p, m):
 
 def gd_liq_lines(G, items):
     """💥 合約合倉強平（v18.0：一個帳戶的 S 或 D 一則）：這次強平的每一單一行（各損失自己的保證金）→ 這次合計 → 累計。
-    標題 💥強平 SUIUSDT S01～S11 5U🈴(o1111o)（1111 畫面）。"""
+    標題 💥強平 SUIUSDT S01～S11 5U🈴(o1111o)（1111 畫面）。
+    v20.4.4（1111 2026-12-08 畫面）：每一單、累計每一格都不列；這次合計 → 毛損益／手續費／(資金費)／淨損益 → 持倉損益 → 累計💚N單。"""
     items = sorted(items, key=lambda x: -x[0]["k"])       # 價格由高到低（S11…S01、D01…D11）
     t = max(p["out"][0] for p, _ in items)
     px = items[0][0]["out"][1]
-    nm = [gd_nm("sw", p["k"]) for p, _ in items]
     k0 = items[0][0]["k"]
     x = "S" if k0 > 0 else "D"
     ns = sorted(abs(p["k"]) for p, _ in items)
     rng = f"{x}{ns[0]:02d}" + (f"～{x}{ns[-1]:02d}" if len(ns) > 1 else "")
     L = [f"💥強平 {gd_M(G).tag}{G['sym']} {rng} {pct(gd_lu(G, items[0][0]))}U{GD_MK['sw']}{gd_atag('sw', k0)}", "",
          f"強平 {rn_mdt(t)}|{gd_q(G, 'sw', px)}", ""]
-    a = rn_pad([rn_sp(m["net"]) for _, m in items])
-    b = rn_pad([rn_su(m["netu"]) for _, m in items])
-    L += [f"{n}|{x}|{y}" for n, x, y in zip(nm, a, b)]
+    # v20.4.4（1111 2026-12-08「強平也要簡化,不需要明細了」→ 畫面 →「改」）：這次強平的每一單（D11|-100.03%|-5.0015U）不列
     gu = sum((m["gu"] for _, m in items), Decimal(0))
     fe = sum((m["feeu"] for _, m in items), Decimal(0))
     u = sum((m["netu"] for _, m in items), Decimal(0))
     us = rn_pad([rn_su(gu), rn_su(-fe), rn_su(u)])
-    L += ["", f"這次強平 {len(items)}單", f"毛損益 {us[0]}", f"手續費 {us[1]}", f"淨損益 {us[2]}{E.pnl_emoji(rn_q4(u))}"]
-    return L + [""] + gd_acc_lines(G, {"sw": px}) + ["", f"時間:{hhmmss()}"]
+    L += [f"這次強平 {len(items)}單", f"毛損益 {us[0]}", f"手續費 {us[1]}", f"淨損益 {us[2]}{E.pnl_emoji(rn_q4(u))}"]
+    return L + [""] + gd_acc_lines(G, {"sw": px}, brief=True) + ["", f"時間:{hhmmss()}"]   # v20.4.4：累計每一格不列（跟出場通知一樣）
 
 GD_S01_MK = "🔴"                                           # v18.5.5（1111 2026-10-22）：/status 掛單中的 S01（S12、S23）後面
 GD_L00_MK = "🩵"                                           # v18.5.4（1111 2026-10-22）：/status L00（原點）那一行後面；v20.0.3（1111 2026-10-27）⏺️ 改 🩵
@@ -2473,18 +2492,20 @@ def gd_ord_mk(kd, k):
     return RN_ORD_MK
 
 
-def gd_status_lines(G, now):
+def gd_status_lines(G, now, det=True):
     """④ /status 一個幣種一段（1111 2026-10-17 畫面）：▶️開始 → 🩵原點 → 價格由高到低（S、U、L 混在一起，同價 S 在上；
     v18.0.1（1111 2026-10-20 畫面）：持倉列下面多 累計 那一段（跟出場通知一樣：從 /runt 開始一直累計，有出場單才有）；
     持倉損益 改成 每一單 % 相加|未實現U|N單🎯。
     掛單列 時:分:秒|掛單價|掛單中🔹；現價插在它的價格位置）→ 持倉損益 → 官方均價 💰／🈴。
     v15.4（1111 2026-10-18 畫面）：標題 📣持倉／📣埋伏（拿掉「通知」）；持倉損益 改成 U：還抱著的單未實現損益合計（不含手續費，
-    跟官方均價的 U 同一種算法）|N單🎯（出場單的淨利率% 拿掉）；官方均價 拿掉 %：均價|N單|未實現U💰。"""
+    跟官方均價的 U 同一種算法）|N單🎯（出場單的淨利率% 拿掉）；官方均價 拿掉 %：均價|N單|未實現U💰。
+    v20.4.4（1111 2026-12-08 畫面「改」）：det＝False（/status 沒打 details）：每一層、累計每一格都不列；
+    ▶️ 下面 `現價 0.7990🛜 | S01|D12|L12`（掛著單的層，價格由高到低）／沒有掛單 `現價 0.7990🛜 | 掛單🈳`。"""
     ps = gd_held(G)
     pxs = gd_pxs(G)
     L = [f"📣{'持倉' if ps else '埋伏'} {gd_M(G).tag}{gd_head(G)}", f"▶️{gd_md(G['t_run'])}起|{rn_hold(now - G['t_run'])}",   # v16.1（1111）：開始→起
          ] + (["🚦停止中(不再掛單,持倉跑到出場為止)"] if G.get("stop") else gd_xtxt(G)) \
-        + ([] if G["has"]["L"] and (gd_on(G, "L") or gd_l00_row(G)) else [gd_org_txt(G)]) + [""]   # v20.2.0：L 停了、L00 也出場了 → 留原點那一行
+        + ([] if G["has"]["L"] and (gd_on(G, "L") or gd_l00_row(G)) else [gd_org_txt(G)])   # v20.2.0：L 停了、L00 也出場了 → 留原點那一行
     # v18.0：拿掉 🈴D層在 o2222o 執行；v18.5 停止中；v20.0.3（1111 2026-10-27 畫面）：有 L 拿掉 🩵原點 那一行（L00 那一列後面 🩵 就是原點）；沒有 L 沒有 L00 那一列，留著
     rows = [(p["ent"], 0 if p["kind"] == "sw" else 1, "pos", p) for p in ps]
     for sl, o in G["ord"].items():
@@ -2498,30 +2519,16 @@ def gd_status_lines(G, now):
             and not any(r[3][0] == "sp" and r[3][1] == 0 for r in rows if r[2] == "ord"):
         rows.append((org["px"], 1, "org", None))           # v18.5.4（1111 2026-10-22）：L00 沒持倉、沒掛單 → 照原點的價格位置也列出來
     rows.sort(key=lambda r: (-r[0], r[1]))
-    # v20.1.6（1111 2026-11-07 畫面）：每一層的 時:分:秒 → 那一層的價格（持倉＝成交價、掛單＝掛單價、L00 未掛單＝原點價），最多 6 位小數，一起對齊；
-    #   掛單列 L03 0.4385|掛單中🔹、現價 0.4436🛜（時間拿掉）
-    pc = rn_pad([str(gd_q6(G, r[3]["kind"], r[0]) if r[2] == "pos" else gd_q6(G, "sp", r[0]) if r[2] == "org" else gd_q6(G, r[3][0], r[0]))
-                 for r in rows])
-    pcol = dict(zip(map(id, rows), pc))
-    prow = iter(gd_rows(G, [r[3] for r in rows if r[2] == "pos"], pxs, liq=True,
-                        col=[pcol[id(r)] for r in rows if r[2] == "pos"]))   # v18.4：合約後面寫距離強平
     mpx = pxs.get(gd_okd(G))
     cur = f"現價 {gd_q6(G, gd_okd(G), mpx)}🛜" if mpx is not None else "現價 查價中"
-    done = mpx is None
-    for r in rows:
-        if not done and r[0] < mpx:
-            L.append(cur); done = True
-        if r[2] == "pos":                                  # v18.5.4（1111 2026-10-22）：L00＝原點那一格，後面 ⏺️（持倉、掛單中、沒持倉沒掛單都是）
-            L.append(next(prow) + (GD_L00_MK if r[3]["kind"] == "sp" and r[3]["k"] == 0 else ""))
-        elif r[2] == "org":
-            L.append(f"L00 {pcol[id(r)]}|未掛單{GD_L00_MK}")   # v18.5.6（1111 2026-10-23）：沒持倉的列一定寫狀態（掛單中／未掛單）；v20.1.6 時間拿掉
-        else:
-            kd, k, o = r[3]
-            L.append(f"{gd_nm(kd, k)} {pcol[id(r)]}|掛單中{gd_ord_mk(kd, k)}")   # v20.1.6：時間拿掉
-    if not done or mpx is None:
-        L.append(cur)
+    if not det:                                            # v20.4.4：不列每一層；現價後面寫掛著單的層
+        on = "|".join(gd_nm(r[3][0], r[3][1]) for r in rows if r[2] == "ord")
+        L.append(f"{cur} | {on or '掛單🈳'}")
+    else:
+        L.append("")
+        gd_status_rows(G, L, rows, pxs, mpx, cur)
     if G.get("org"):
-        acc = gd_acc_lines(G, pxs, status=True)[:-1] + [""] if G["agg"] else []   # v18.0.1：累計（這一輪一直累計）；v20.0.3：每一格在上、累計🟰N單 在下
+        acc = gd_acc_lines(G, pxs, status=True, cells=det)[:-1] + [""] if G["agg"] else []   # v18.0.1：累計（這一輪一直累計）；v20.0.3：每一格在上、累計🟰N單 在下；v20.4.4：沒打 details 每一格不列
         L += [""] + acc + [gd_hold_pu_line(G, ps, pxs)]
         secs = [(ACCT, [])]                                # v18.0（1111 畫面）：每個帳戶 💰、🈴空單、🈴多單各一行；別的帳戶空一行、(o2222o) 下面
         for b, a in enumerate(GD_XACCT):                   # v20.0：現貨也分 5 個帳戶
@@ -2537,6 +2544,29 @@ def gd_status_lines(G, now):
             if ls:
                 L += ["", f"({a})"] + ls
     return L
+
+def gd_status_rows(G, L, rows, pxs, mpx, cur):
+    """/status details：每一層一行（價格由高到低，現價插在它的價格位置）。v20.4.4 從 gd_status_lines 拆出來。"""
+    # v20.1.6（1111 2026-11-07 畫面）：每一層的 時:分:秒 → 那一層的價格（持倉＝成交價、掛單＝掛單價、L00 未掛單＝原點價），最多 6 位小數，一起對齊；
+    #   掛單列 L03 0.4385|掛單中🔹、現價 0.4436🛜（時間拿掉）
+    pc = rn_pad([str(gd_q6(G, r[3]["kind"], r[0]) if r[2] == "pos" else gd_q6(G, "sp", r[0]) if r[2] == "org" else gd_q6(G, r[3][0], r[0]))
+                 for r in rows])
+    pcol = dict(zip(map(id, rows), pc))
+    prow = iter(gd_rows(G, [r[3] for r in rows if r[2] == "pos"], pxs, liq=True,
+                        col=[pcol[id(r)] for r in rows if r[2] == "pos"]))   # v18.4：合約後面寫距離強平
+    done = mpx is None
+    for r in rows:
+        if not done and r[0] < mpx:
+            L.append(cur); done = True
+        if r[2] == "pos":                                  # v18.5.4（1111 2026-10-22）：L00＝原點那一格，後面 ⏺️（持倉、掛單中、沒持倉沒掛單都是）
+            L.append(next(prow) + (GD_L00_MK if r[3]["kind"] == "sp" and r[3]["k"] == 0 else ""))
+        elif r[2] == "org":
+            L.append(f"L00 {pcol[id(r)]}|未掛單{GD_L00_MK}")   # v18.5.6（1111 2026-10-23）：沒持倉的列一定寫狀態（掛單中／未掛單）；v20.1.6 時間拿掉
+        else:
+            kd, k, o = r[3]
+            L.append(f"{gd_nm(kd, k)} {pcol[id(r)]}|掛單中{gd_ord_mk(kd, k)}")   # v20.1.6：時間拿掉
+    if not done or mpx is None:
+        L.append(cur)
 
 def gd_stop_lines(G, now, stopping=False, cx=None):
     """⑥ /stoprunt（1111 2026-10-17 畫面）：撤掉的掛單 → 還抱著的單 → 累計出場、持倉損益、淨損益。
@@ -6558,7 +6588,8 @@ async def cmd_menu(u, c):
     """/menu 說明。v17.0（1111 2026-10-19）：舊 /run、/stop、接續帳戶拿掉；/runt 照實盤規則。v18.0：新策略。"""
     arm = f"最高毛利率 >做多(L、U、D){GD_LONG_ARM:.2f}%／做空(S){RN_ARM:.2f}% 第一次設 SL/TP："
     await reply(u, f"{E.BOT} OKX原K｜{ACCT} {VERSION}\n使用說明\n{RT_SEP}\n"
-        "/status 所有 /runt（模擬網格）現況；最上面 資金(模擬)＝每個帳戶 可用|佔用；/status 幣種＝只看那個幣（例 /status STRKUSDT、/status STRK）\n"
+        f"/status all｜幣種 現況（一定要打；沒打＝等你輸入 {ST_SEC} 秒）：all＝最上面資金（每個帳戶一段）＋全部幣種；幣種＝只看那個幣（例 /status STRKUSDT、/status STRK）；"
+        "後面加 details＝每一層、累計每一格的明細（例 /status all details）；沒加＝現價後面寫掛著單的層（沒有＝掛單🈳）\n"
         "/summary 本日戰報（總表＋分幣種）；每天 00:00 自動發前一天的\n"
         "/runt 幣種 方向 每層U 埋伏點%（模擬，不下單）：固定原點隱形網格＝💰現貨做多＋🈴合約做空、做多\n"
         f"　方向：L、S、U、D 任意組合。L＝💰現貨 L00～L{gd_n('L'):02d}（原點和原點下面）、U＝💰現貨 U01～U{gd_n('U'):02d}（原點上面）、"
@@ -6607,11 +6638,11 @@ WAIT_SEC = 60               # v8.2：60 秒沒輸入 → 自動取消（原本 5
 FR_OPEN = set()             # 還沒收掉回覆列的 chat
 ASK_CANCEL = "(60秒沒輸入自動取消)"
 
-async def ask(u, name, fn, text, hint, force=True):
+async def ask(u, name, fn, text, hint, force=True, sec=None):
     """回一則說明，鍵盤自動跳出（輸入框灰色範例＝hint），然後等 1111 直接打參數；60 秒沒輸入自動取消。
-    force=False：不跳回覆列（/tf 查看週期用），一樣等 60 秒。"""
+    force=False：不跳回覆列（/tf 查看週期用），一樣等 60 秒。v20.4.4：sec＝等幾秒（/status 30 秒，其他照舊 WAIT_SEC）。"""
     chat = u.effective_chat.id
-    w = {"cmd": name, "fn": fn, "t": time.time(), "fr": force}
+    w = {"cmd": name, "fn": fn, "t": time.time(), "fr": force, "sec": sec or WAIT_SEC}
     WAIT[chat] = w
     for i in range(2):
         try:
@@ -6628,7 +6659,7 @@ async def ask(u, name, fn, text, hint, force=True):
 
 async def ask_expire(bot, chat, w):
     """v8.2：60 秒後還在等同一個輸入 → 自動取消；有跳回覆列的就發一行通知，順便把回覆列收掉。"""
-    await asyncio.sleep(WAIT_SEC)
+    await asyncio.sleep(w.get("sec") or WAIT_SEC)
     if WAIT.get(chat) is not w:
         return                                  # 已經輸入了，或改點了別的指令
     WAIT.pop(chat, None)
@@ -6636,7 +6667,7 @@ async def ask_expire(bot, chat, w):
         return
     for i in range(2):
         try:
-            await bot.send_message(chat, f"⌛ /{w['cmd']} {WAIT_SEC}秒沒有輸入,已自動取消", reply_markup=ReplyKeyboardRemove())
+            await bot.send_message(chat, f"⌛ /{w['cmd']} {w.get('sec') or WAIT_SEC}秒沒有輸入,已自動取消", reply_markup=ReplyKeyboardRemove())
             FR_OPEN.discard(chat); return
         except Exception as e:
             print("ask expire fail", i, type(e).__name__, e); await asyncio.sleep(2)
@@ -6651,7 +6682,7 @@ async def on_text(u, c):
     chat = u.effective_chat.id
     w = WAIT.pop(chat, None)
     txt = (u.message.text or "").strip()
-    if not w or time.time() - w["t"] > WAIT_SEC:
+    if not w or time.time() - w["t"] > (w.get("sec") or WAIT_SEC):
         await reply(u, f"{E.BOT} 沒有在等你輸入參數,請先點指令(/menu)"); return
     if txt in ("取消", "cancel", "CANCEL"):
         await reply(u, f"{E.BOT} 已取消"); return
@@ -6681,7 +6712,7 @@ async def _post_init(app):
     # v10.3（1111 2026-10-07）：左下 Menu 順序 status、summary、coins、price、run、stop、runt、stoprunt、timeframe、check、menu
     #   v11.1：timeframe 下面加 amp
     #   （週期改列 /timeframe；/tf 照樣可以打）
-    CMDS = [BotCommand("status", "現況(可加幣種)"),                  # v20.4.1：/status 幣種
+    CMDS = [BotCommand("status", "現況(幣種或all,可加details)"),                  # v20.4.1：/status 幣種
             BotCommand("summary", "本日戰報（runt）"),
             BotCommand("coins", "帳戶＋幣種＋恐懼貪婪＋美債"),
             BotCommand("run", "網格（OKX 真的下單）"),       # v19.0
