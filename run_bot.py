@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.2.16"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.3.0"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -1325,7 +1325,12 @@ GD_DIRS    = "LSUD"           # v16.0（1111 2026-10-19）：L、S、U、D；v18
 GD_XACCT   = ("o1111o", "o2222o", "o3333o", "o4444o", "o5555o")   # 第 1～10 層、11～20、21～30、31～40、41～50 放的帳戶
 GD_LIQ_IND = " " * 9                               # v18.2 開始通知 強平 第 2、3 行前面的空白（對齊 🈴S 後面的帳戶）
 GD_BLK     = 10                                    # v20.0：一個帳戶 10 層（v18 11 層）
-GD_ALEV    = Decimal("1.5")                        # v18.0：每個帳戶第一層的槓桿
+GD_ALEVX   = {"S": (Decimal("1"), Decimal("1"), Decimal("1.5"), Decimal("1.5"), Decimal("1.5")),
+              "D": (Decimal("1"), Decimal("1.5"), Decimal("1.7"), Decimal("2"), Decimal("2.5"))}
+#   v20.3.0（1111 2026-12-07 Excel「策略2_20261207.xlsx」最後版本）：合約每個帳戶第一層的槓桿（o1111o～o5555o）：
+#     做空 S01 1X、S11 1X、S21 1.5X、S31 1.5X、S41 1.5X；做多 D01 1X、D11 1.5X、D21 1.7X、D31 2X、D41 2.5X。
+#     第一層 1X 的帳戶＝每一層都 1X（S01～S20、D01～D10，Excel 每一層寫 1.0X）；其他帳戶後面的層照舊拉到跟第一層同一個強平價（gd_lev）。
+#     （v18.0～v20.2.16：每個帳戶第一層都是 1.5X（GD_ALEV）、後面同一個強平價）
 GD_SP_OFF  = Decimal("1")                          # v20.0：L 第 k 層＝原點 −(2k−1)%、U＝+(2k−1)%、D＝−(2k−1)%（跟 L 同價）；S＝+2k%
 GD_LCAP    = Decimal("20")     # v15.6：合約每一層槓桿最高 20X（1111 統一）
 # v17.0（1111 2026-10-19）：/runt 照 OKX 實盤規則模擬（/run 將來用同一套，差別只在成交、出場、損益查 OKX）：
@@ -1685,13 +1690,25 @@ def gd_k0(k):
     return k0 if k > 0 else -k0
 
 
+def gd_alev0(k):
+    """v20.3.0：第 k 層那個帳戶第一層的槓桿（GD_ALEVX，S＝k>0、D＝k<0）。"""
+    return GD_ALEVX["S" if k > 0 else "D"][gd_blk(k)]
+
+def gd_flat(k):
+    """v20.3.0：第 k 層那個帳戶是不是「每一層都 1X」（第一層 1X 的帳戶：S01～S20、D01～D10）。"""
+    return gd_alev0(k) <= 1
+
+def gd_alev_txt():
+    """v20.3.0：/runt、/run 說明用：S 1、1、1.5、1.5、1.5X｜D 1、1.5、1.7、2、2.5X（o1111o～o5555o 第一層）。"""
+    return "｜".join(f"{x} " + "、".join(pct(v) for v in GD_ALEVX[x]) + "X" for x in "SD")
+
 def gd_tliq(G, k, o=None):
     """v18.0：第 k 層那個帳戶的目標強平價＝那個帳戶第一層 1.5X 自己的強平價（OKX 逐倉、模擬手續費 進 0.02%、出 0.05%）：
     做空 P＝E0×(1＋A×(1−進))÷(A×(1＋維持保證金率＋出))；做多 P＝E0×(A×(1＋進)−1)÷(A×(1−維持保證金率−出))。"""
     o = G["org"]["px"] if o is None else o
     k0 = gd_k0(k)
     e0 = gd_lpx(o, "sw", k0, G["sw"]["tick"])
-    a = min(GD_ALEV, gd_cap(G))
+    a = min(gd_alev0(k), gd_cap(G))                       # v20.3.0：每個帳戶自己的第一層槓桿
     mmr = G.get("mmr") or RN_MMR_DEF
     fi, fo = RN_FEE_IN / 100, RN_FEE_OUT / 100
     if k > 0:
@@ -1710,8 +1727,8 @@ def gd_lev(G, k, o=None):
     if key in c:
         return c[key]
     cap = gd_cap(G)
-    if k == gd_k0(k):
-        lev = min(GD_ALEV, cap)
+    if k == gd_k0(k) or gd_flat(k):                       # v20.3.0：第一層＝那個帳戶自己的倍數；1X 的帳戶每一層都 1X
+        lev = min(gd_alev0(k), cap)
     else:
         P = gd_tliq(G, k, o)
         e = gd_lpx(o, "sw", k, G["sw"]["tick"])
@@ -2229,7 +2246,8 @@ def gd_start_lines(G, mpx, now, info=None):
             for b, a in enumerate(GD_XACCT[:gd_nab(x)]):  # v20.2.13：照這個方向用幾個帳戶
                 ks = gd_blk_ks(x, b)
                 lv = [gd_lev(G, k, o) for k in ks]
-                L.append(f"{GD_MK['sw']}{x}{abs(ks[0]):02d}～{x}{abs(ks[-1]):02d} {nm} {pct(lv[0])}X～{max(lv):.2f}X({gd_ab(a)})")
+                lt = f"{pct(lv[0])}X" if max(lv) == lv[0] else f"{pct(lv[0])}X～{max(lv):.2f}X"   # v20.3.0：每一層都一樣（1X 的帳戶）＝只寫一個
+                L.append(f"{GD_MK['sw']}{x}{abs(ks[0]):02d}～{x}{abs(ks[-1]):02d} {nm} {lt}({gd_ab(a)})")
     if G["has"]["S"] or G["has"]["D"]:
         L += ["", f"強平(每個帳戶{GD_BLK}單一起)"]
         for x in "SD":
@@ -2245,9 +2263,30 @@ def gd_blk_ks(x, b):
     return [sg * (b * GD_BLK + i) for i in range(1, GD_BLK + 1)]
 
 
+def gd_aliq(G, k, o):
+    """v20.3.0：第 k 層那個帳戶 10 層都抱著時一起的強平價（開始通知用）：
+    後面同一個強平價的帳戶＝第一層的強平價（gd_tliq，跟以前一樣）；每一層都 1X 的帳戶＝10 層合起來算（rn_gliq 同一個公式，每層保證金一樣）：
+    做空 1X（S01～S20）每一層自己的強平價都不一樣，合起來＝(倉位＋保證金)÷(數量×(1＋維持保證金率＋出))；做多 1X（D01～D10）＝不會強平（None）。"""
+    if not gd_flat(k):
+        return gd_tliq(G, k, o)
+    if k < 0:
+        return None
+    mmr = G.get("mmr") or RN_MMR_DEF
+    fi, fo = RN_FEE_IN / 100, RN_FEE_OUT / 100
+    Q = N = MB = Decimal(0)
+    for kk in gd_blk_ks("S", gd_blk(k)):
+        e = gd_lpx(o, "sw", kk, G["sw"]["tick"])
+        L = gd_lev(G, kk, o)
+        q = L / e                                          # 每層保證金 1（比例一樣，跟每層U 多少無關）
+        Q += q; N += q * e; MB += 1 - q * e * fi
+    return (N + MB) / (Q * (1 + mmr + fo))
+
 def gd_liq_pc(G, k, o):
-    """v18.0：第 k 層那個帳戶的強平價（＝第一層 1.5X 的強平價，11 單一起）離原點 %，+69.9%／-67.3%。"""
-    v = ((gd_tliq(G, k, o) / o - 1) * 100).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    """v18.0：第 k 層那個帳戶的強平價（10 單一起）離原點 %，+69.9%／-67.3%；v20.3.0：照 gd_aliq，做多 1X＝「不會強平」。"""
+    P = gd_aliq(G, k, o)
+    if P is None:
+        return "不會強平"
+    v = ((P / o - 1) * 100).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
     return f"{'+' if v >= 0 else '-'}{abs(v)}%"
 
 def gd_org_txt(G, with_time=True):
@@ -4999,6 +5038,13 @@ def rg_mg_check(G, acct, side, now):
     if abs(diff) < max(RG_MG_TOL, tgt * RG_MG_PCT) or tgt <= 0:
         return
     add = diff > 0
+    if not add:                                            # v20.3.0：最多只退到 OKX 槓桿要的保證金（倉位÷OKX 槓桿；1X 的帳戶部分出場後常見）
+        lv = rg_D(x.get("lever")) if x.get("lever") not in (None, "") else Decimal(0)
+        if lv > 0 and x.get("avg"):
+            room = x["margin"] - x["sz"] * ((G.get("sw") or {}).get("ctval") or Decimal(1)) * x["avg"] / lv * Decimal("1.002")
+            if room < max(RG_MG_TOL, tgt * RG_MG_PCT):
+                return                                     # 再退 OKX 會拒絕（59300）→ 不退：保證金比設計多一點＝強平價遠一點
+            diff = max(diff, -room)
     amt = abs(diff).quantize(Decimal("0.01"), rounding=ROUND_CEILING if add else ROUND_DOWN)
     if add and amt > tgt + 1:
         amt = (tgt + 1).quantize(Decimal("0.01"), rounding=ROUND_DOWN)   # 保險：一次最多補到目標
@@ -5124,6 +5170,10 @@ async def rg_sync_group(G, P, now, spb=None, full=True):
                         rg_mg_check(G, a, side, now)
                 except Exception as e:
                     rg_err(G, "pos", e)
+        try:
+            await rg_lev_fix(G, P, now)                    # v20.3.0：OKX 槓桿跟設計不一樣（改槓桿前就在跑的幣）→ 那一邊空著時重設
+        except Exception as e:
+            rg_err(G, "lev", e)
     # ④ 現貨餘額（v20.0：每個帳戶）
     if G.get("sp"):
         try:
@@ -5452,6 +5502,37 @@ async def rg_setlev(G, o):
         G["lev_set"][rg_pkey(a, side)] = str(lv)
     return None
 
+async def rg_lev_fix(G, P, now):
+    """v20.3.0（1111 2026-12-07 策略2 改槓桿）：每個帳戶每一邊的 OKX 槓桿應該＝rg_lev_rows（那一邊最高那一層，照原點）。
+    改版前就在跑的幣，OKX 上還是 /run 開始時設的舊槓桿 → 那個帳戶那一邊「OKX 沒有倉位、BOT 沒有持倉、也沒有進場單」時才重設
+    （有倉位的那一邊不動，照舊靠 rg_mg_check 調保證金；等那一邊全部出場、空著了再重設）。這次對帳有查到那個帳戶的倉位才判斷；失敗 60 秒後再試。"""
+    if not G.get("sw") or not G.get("org"):
+        return
+    ls = G["lev_set"] if isinstance(G.get("lev_set"), dict) else G.setdefault("lev_set", {})
+    nx = G.setdefault("lev_nx", {})
+    for a, x, lv in rg_lev_rows(G, G["org"]["px"]):
+        side = "S" if x == "S" else "L"
+        key = rg_pkey(a, side)
+        old = ls.get(key)
+        if (old is not None and Decimal(str(old)) == lv) or now < nx.get(key, 0):
+            continue
+        A = P.get(a)
+        if not A or A.get("pos") is None or A["pos"].get((G["sw"]["iid"], rg_ps(side))):
+            continue
+        if any(not p["out"] and p["kind"] == "sw" and p["acct"] == a and p["side"] == side for p in G["pos"]) or rg_ents(G, "sw", a, side):
+            continue
+        nx[key] = now + 60
+        r = await api("POST", "/api/v5/account/set-leverage",
+                      {"instId": G["sw"]["iid"], "lever": rg_s(lv), "mgnMode": "isolated", "posSide": rg_ps(side)}, acct=a)
+        sc = rg_sc(r)
+        rg_ev("set_lev", G, acct=a, side=rg_ps(side), lever=lv, old=old, code=r.get("code"), sCode=sc, sMsg=rg_msg(r), by="lev_fix")
+        if str(r.get("code")) == "0" and sc in ("0", "None"):
+            ls[key] = str(lv)
+            gd_save_soon()
+            print(f"[run] OKX 槓桿 {G['sym']} {key} {old}X→{pct(lv)}X")
+        else:
+            print(f"[run] OKX 槓桿 {G['sym']} {key} 設 {pct(lv)}X 失敗 {r.get('code')} sCode={sc} {rg_msg(r)}")
+
 def rg_lev_lines(G, o):
     """/run 開始通知：OKX 逐倉槓桿那幾行（每個帳戶一行：空 3.43X|多 1.93X）。"""
     rows = rg_lev_rows(G, o)
@@ -5600,7 +5681,7 @@ GD_ASK = ("📝 請輸入 /runt 參數(直接打參數,不用打 /runt)\n"      
           f" S＝🈴做空 S01～S{gd_n('S'):02d}(原點上面)\n"
           f" D＝🈴做多 D01～D{gd_n('D'):02d}(原點下面)\n"
           f"L、U、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%(D 跟 L 同價),S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
-          f"每 {GD_BLK} 層一個帳戶({gd_acct_txt()}),合約每個帳戶第一層 {pct(GD_ALEV)}X、後面同一個強平價(槓桿不用打)\n"
+          f"每 {GD_BLK} 層一個帳戶({gd_acct_txt()}),合約每個帳戶第一層 {gd_alev_txt()}(1X＝每層 1X,其他後面同一個強平價;槓桿不用打)\n"
           "同一個幣種一組(幣種數量不限;同一個幣只能在一個 bot 下)\n"
           "進行中的幣改每層U:幣種 每層U(例 SUIUSDT 3U)\n"
           "每層U 要加 U,埋伏點要加 %")
@@ -5619,7 +5700,7 @@ def gd_parse(a):
     """/runt 4 個參數：幣種 方向 每層U 埋伏點%（v15.6 拿掉槓桿）。成功回 (dict, None)，失敗回 (None, 錯誤說明)。"""
     a = [x.strip() for x in a]
     if len(a) == 5 and re.fullmatch(r"\d+(?:\.\d+)?[xX]", a[2]):
-        return None, (f"槓桿不用打(合約每個帳戶第一層 {pct(GD_ALEV)}X,後面拉到同一個強平價,最高{pct(GD_LCAP)}X),"
+        return None, (f"槓桿不用打(合約每個帳戶第一層 {gd_alev_txt()},1X＝每層 1X,其他後面拉到同一個強平價,最高{pct(GD_LCAP)}X),"
                       f"請拿掉 {a[2]}")
     if len(a) != 4:
         return None, f"參數數量錯誤(需4個,收到{len(a)}個)"
@@ -6446,7 +6527,7 @@ async def cmd_menu(u, c):
         f"v20.0 L、U、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%（D 跟 L 同價）、S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
         f"　每 {GD_BLK} 層一個帳戶：" + "｜".join(f"{a} {b * GD_BLK + 1:02d}～{(b + 1) * GD_BLK:02d}" + "".join(f"（沒有 {x}）" for x in "LUSD" if b >= gd_nab(x)) for b, a in enumerate(GD_XACCT))
         + "（L00 在第一個帳戶；雙向持倉＋逐倉：每個帳戶的 S、D 各自一個倉位，各自 10 單一起強平）；"
-        f"合約每個帳戶第一層 {pct(GD_ALEV)}X，後面拉到跟第一層同一個強平價的最大倍數（最高 {pct(GD_LCAP)}X；算不出來＝跟前一層一樣，例 D48～D50＝D47）\n"
+        f"合約每個帳戶第一層 {gd_alev_txt()}（o1111o～o5555o）；1X 的帳戶每一層都 1X，其他後面拉到跟第一層同一個強平價的最大倍數（最高 {pct(GD_LCAP)}X；算不出來＝跟前一層一樣，例 D45～D50＝D44）\n"
         f"　每一個 bot（o1111o～o6666o）都可以下 LSUD，單都放在 {GD_XACCT[0]}～{GD_XACCT[-1]}；同一個幣只能在一個 bot 下\n"
         "　原點：有 L＝現價下方埋伏點% 掛 💰L00 現貨買，成交價＝🩵原點；沒有 L＝/runt 那一刻的現價直接當原點。原點到 /stoprunt 都不動\n"
         "　掛單：一組最多 3 張：現價下面最近一格（沒有持倉的）💰現貨買、🈴做多；現價上面最近一格 🈴做空；跟著價格換格；一律限價（post-only）\n"
