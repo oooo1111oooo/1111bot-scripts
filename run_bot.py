@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.4.2"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.4.3"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -2332,35 +2332,35 @@ def gd_org_txt(G, with_time=True):
 
 def gd_fill_lines(G, p):
     """② 進場（1111 2026-10-17 畫面）：這一種還抱著的每一單，用這一張的成交價算。
-    v18.0：合約＝那個帳戶那一邊（S 或 D）的倉位；標題後面寫帳戶 (o2222o)。"""
+    v18.0：合約＝那個帳戶那一邊（S 或 D）的倉位；標題後面寫帳戶 (o2222o)。
+    v20.4.3（1111 2026-12-08 畫面）：每一單那幾行（gd_rows）不列；前面的空白（GD_IND）拿掉。"""
     kd = p["kind"]
     px = p["ent"]
     grp = gd_grp(p)
     L = [f"{GD_IN}進場 {gd_M(G).tag}{G['sym']} {gd_nm(kd, p['k'])} {gd_prm(G, p)}{GD_MK[kd]}{gd_atag(kd, p['k'])}",
-         f"{GD_IND}{rn_mdt(p['t_in'])}|{gd_q(G, kd, px)}",
-         f"{GD_IND}埋伏 {rn_hold(p['t_in'] - (p.get('t_ord') or p['t_in']))}"] + gd_fill_qty(G, p) + [""]   # v17.0：數量那幾行
+         f"{rn_mdt(p['t_in'])}|{gd_q(G, kd, px)}",
+         f"埋伏 {rn_hold(p['t_in'] - (p.get('t_ord') or p['t_in']))}"] + gd_fill_qty(G, p) + [""]   # v17.0：數量那幾行
     o = G.get("org")
     if o:
-        L += [f"{GD_ORG}{rn_mdt(o['t'])}|{gd_q(G, gd_okd(G), o['px'])}", f"{GD_IND}歷時{rn_hold(p['t_in'] - o['t'])}", ""]
+        L += [f"{GD_ORG}{rn_mdt(o['t'])}|{gd_q(G, gd_okd(G), o['px'])}", f"歷時{rn_hold(p['t_in'] - o['t'])}", ""]
     b = gd_blk(p["k"])                                     # v20.0：現貨也分帳戶 → 列那個帳戶的（官方均價＝那個帳戶的平均成本）
     ps = [q for q in gd_held(G, kd) if gd_blk(q["k"]) == b and (kd == "sp" or gd_grp(q) == grp)]
     pxs = {kd: px}
-    L += gd_rows(G, ps, pxs)
-    L += ["", gd_hold_line(G, ps, pxs, gd_kind_net(G, grp))] + gd_avg_line(G, kd, ps, px, full=False, grp=grp if kd == "sw" else None, b=b)
+    L += [gd_hold_line(G, ps, pxs, gd_kind_net(G, grp))] + gd_avg_line(G, kd, ps, px, full=False, grp=grp if kd == "sw" else None, b=b)   # v20.4.3：每一單不列
     return L + ["", f"時間:{hhmmss()}"]
 
 def gd_fill_qty(G, p):
     """v17.0（1111 2026-10-19 畫面）：進場通知多的那幾行。v20.1.4（1111 2026-11-02）：顆數、張數拿掉 →
     現貨＝買xU；合約＝倉位xU|保證金xU（保證金照樣每層U）。"""
     if p["kind"] == "sp":
-        up = [f"{GD_IND}(每層{pct(gd_lu(G, p))}U 不夠,自動用最低金額)"] if p.get("up") else []   # v17.0.3
-        up += [f"{GD_IND}(部分成交,金額照成交的比例)"] if p.get("part") else []                    # v19.0：實盤部分成交
-        return ([f"{GD_IND}買{rn_q4(p['qty'] * p['ent'])}U"]   # v20.1.4（1111 2026-11-02）：顆數（買、手續費、實得）拿掉
-                + ([f"{GD_IND}(補滿:跟之前部分成交的合成一單)"] if p.get("merged") else []) + up)   # v20.1.5（1111 2026-11-04 畫面）
+        up = [f"(每層{pct(gd_lu(G, p))}U 不夠,自動用最低金額)"] if p.get("up") else []   # v17.0.3
+        up += ["(部分成交,金額照成交的比例)"] if p.get("part") else []                    # v19.0：實盤部分成交
+        return ([f"買{rn_q4(p['qty'] * p['ent'])}U"]   # v20.1.4（1111 2026-11-02）：顆數（買、手續費、實得）拿掉
+                + (["(補滿:跟之前部分成交的合成一單)"] if p.get("merged") else []) + up)   # v20.1.5（1111 2026-11-04 畫面）
     mg = pct(gd_lu(G, p)) if not (p.get("up") or p.get("part")) else f"{gd_pamt(G, p).quantize(Decimal('0.01'), rounding=ROUND_CEILING)}"
-    return ([f"{GD_IND}倉位{(p['qty'] * p['ent']).quantize(Decimal('0.01'))}U|保證金{mg}U"]   # v20.1.4（1111 2026-11-02）：張數、顆數拿掉
-            + ([f"{GD_IND}(每層{pct(gd_lu(G, p))}U 不夠,自動用最低金額)"] if p.get("up") else [])
-            + ([f"{GD_IND}(部分成交,保證金照成交的比例)"] if p.get("part") else []))
+    return ([f"倉位{(p['qty'] * p['ent']).quantize(Decimal('0.01'))}U|保證金{mg}U"]   # v20.1.4（1111 2026-11-02）：張數、顆數拿掉
+            + ([f"(每層{pct(gd_lu(G, p))}U 不夠,自動用最低金額)"] if p.get("up") else [])
+            + (["(部分成交,保證金照成交的比例)"] if p.get("part") else []))
 
 def gd_acc_liq(G, ks, pxs):
     """v18.5.1（1111 2026-10-22 畫面）：出場通知的累計 S01🟰 3單+2.85%🔴82.20%：
