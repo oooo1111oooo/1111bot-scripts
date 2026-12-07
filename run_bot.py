@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.4.0"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.4.1"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -723,6 +723,23 @@ async def cmd_status(u, c):
     v12.7（1111 2026-10-13）：每一則最多 95 個 emoji（超過換下一則），每個幣種都用 Telegram 自己的圖案（🛜 藍色、📣 黃色）。"""
     global CHAT_ID; CHAT_ID = u.effective_chat.id
     now = time.time()
+    a = [x.strip().upper() for x in (getattr(c, "args", None) or []) if x.strip()]
+    if a:                                                  # v20.4.1（1111 2026-12-07 畫面「改」）：/status 幣種＝只列那個幣（資金那幾段不列）
+        sym = a[0] if a[0].endswith("USDT") else a[0] + "USDT"   # 只打 STRK＝STRKUSDT
+        gs = [M.D[sym] for M in (GREAL, GSIM) if sym in M.D]   # /run 在前、/runt 在後（兩個都在跑＝兩段）
+        if not gs:
+            run = sorted(set(RD) | set(GD))
+            L = [f"{E.WARN} /status {sym}", f"{sym} 沒有在跑"]
+            if run:
+                L.append(f"進行中 {len(run)} 個:")
+                L += ["、".join(run[i:i + 3]) for i in range(0, len(run), 3)]   # 一行 3 個（32 個半形以內）
+            else:
+                L.append("目前沒有進行中的幣種")
+            await reply(u, "\n".join(L)); return
+        for part in tg_pack(f"❇️ status｜{ACCT}", [[RT_SEP] + gd_status_lines(G, now) for G in gs],
+                            [RT_SEP, f"時間:{hhmmss()}|{VERSION}"], emo=TG_EMO):
+            await reply(u, part)
+        return
     blocks = [[RT_SEP] + b for b in fd_status_blocks()] if (RD or GD) else []   # v20.0.5（1111 2026-10-30）：最上面 資金＝跟 /coins 一樣的畫面（每個帳戶一段）
     for G in sorted(RD.values(), key=lambda G: G["sym"]):  # v19.0：/run 實盤在前
         blocks.append([RT_SEP] + gd_status_lines(G, now))
@@ -6536,7 +6553,7 @@ async def cmd_menu(u, c):
     """/menu 說明。v17.0（1111 2026-10-19）：舊 /run、/stop、接續帳戶拿掉；/runt 照實盤規則。v18.0：新策略。"""
     arm = f"最高毛利率 >做多(L、U、D){GD_LONG_ARM:.2f}%／做空(S){RN_ARM:.2f}% 第一次設 SL/TP："
     await reply(u, f"{E.BOT} OKX原K｜{ACCT} {VERSION}\n使用說明\n{RT_SEP}\n"
-        "/status 所有 /runt（模擬網格）現況；最上面 資金(模擬)＝每個帳戶 可用|佔用\n"
+        "/status 所有 /runt（模擬網格）現況；最上面 資金(模擬)＝每個帳戶 可用|佔用；/status 幣種＝只看那個幣（例 /status STRKUSDT、/status STRK）\n"
         "/summary 本日戰報（總表＋分幣種）；每天 00:00 自動發前一天的\n"
         "/runt 幣種 方向 每層U 埋伏點%（模擬，不下單）：固定原點隱形網格＝💰現貨做多＋🈴合約做空、做多\n"
         f"　方向：L、S、U、D 任意組合。L＝💰現貨 L00～L{gd_n('L'):02d}（原點和原點下面）、U＝💰現貨 U01～U{gd_n('U'):02d}（原點上面）、"
@@ -6659,7 +6676,7 @@ async def _post_init(app):
     # v10.3（1111 2026-10-07）：左下 Menu 順序 status、summary、coins、price、run、stop、runt、stoprunt、timeframe、check、menu
     #   v11.1：timeframe 下面加 amp
     #   （週期改列 /timeframe；/tf 照樣可以打）
-    CMDS = [BotCommand("status", "現況"),
+    CMDS = [BotCommand("status", "現況(可加幣種)"),                  # v20.4.1：/status 幣種
             BotCommand("summary", "本日戰報（runt）"),
             BotCommand("coins", "帳戶＋幣種＋恐懼貪婪＋美債"),
             BotCommand("run", "網格（OKX 真的下單）"),       # v19.0
