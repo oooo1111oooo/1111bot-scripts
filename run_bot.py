@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.3.0"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.4.0"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -1325,6 +1325,7 @@ GD_DIRS    = "LSUD"           # v16.0（1111 2026-10-19）：L、S、U、D；v18
 GD_XACCT   = ("o1111o", "o2222o", "o3333o", "o4444o", "o5555o")   # 第 1～10 層、11～20、21～30、31～40、41～50 放的帳戶
 GD_LIQ_IND = " " * 9                               # v18.2 開始通知 強平 第 2、3 行前面的空白（對齊 🈴S 後面的帳戶）
 GD_BLK     = 10                                    # v20.0：一個帳戶 10 層（v18 11 層）
+GD_XMUL    = {"S": Decimal("2")}                     # v20.4.0（1111 2026-12-07「S的所有50層,都用參數的2倍金額去交易」）：S 每一層＝每層U×2（保證金；倉位＝保證金×槓桿）
 GD_ALEVX   = {"S": (Decimal("1"), Decimal("1"), Decimal("1.5"), Decimal("1.5"), Decimal("1.5")),
               "D": (Decimal("1"), Decimal("1.5"), Decimal("1.7"), Decimal("2"), Decimal("2.5"))}
 #   v20.3.0（1111 2026-12-07 Excel「策略2_20261207.xlsx」最後版本）：合約每個帳戶第一層的槓桿（o1111o～o5555o）：
@@ -1549,10 +1550,23 @@ def gd_kacct(kd, k):
     """這一格下在哪一個帳戶（v20.0：現貨、合約一樣，每 10 層一個帳戶：第 1～10 層＋L00 o1111o、11～20 o2222o … 41～50 o5555o）。"""
     return GD_XACCT[gd_blk(k)]
 
+def gd_lmul(kd, k):
+    """v20.4.0：這一層用每層U 的幾倍（S＝GD_XMUL["S"]＝2，其他＝1）。"""
+    return GD_XMUL.get("S", Decimal(1)) if kd == "sw" and k > 0 else Decimal(1)
+
+def gd_la(G, kd, k, amt=None):
+    """v20.4.0：這一層的金額＝每層U（amt；沒給＝G["amt"]）×gd_lmul（S 2 倍）。"""
+    return (G["amt"] if amt is None else amt) * gd_lmul(kd, k)
+
+def gd_xs_txt(G, amt):
+    """v20.4.0：改每層U 的畫面：有 S、S 用 2 倍 → 「(S 12U)」，沒有＝空的。"""
+    mu = gd_lmul("sw", 1)
+    return f"(S {pct(amt * mu)}U)" if G["has"].get("S") and mu != 1 else ""
+
 def gd_size(G, kd, k, lp, o=None, amt=None):
     """v17.0：這一格照 OKX 單位往下取的數量。現貨：q＝每層U÷價格（數量單位往下取），買得到（≥最小數量）而且扣完手續費還賣得掉才算 ok；
     合約：張數＝每層U×這一層的槓桿÷(價格×每張幾顆)（張數單位往下取），≥最小張數才 ok；q＝張數×每張幾顆。o＝原點（槓桿用）。"""
-    amt = G["amt"] if amt is None else amt
+    amt = gd_la(G, kd, k, amt)                             # v20.4.0：amt＝每層U（參數），這一層實際＝×gd_lmul（S 2 倍）
     x = G.get(kd) or {}
     lot = x.get("lot") or GD_LOT0
     mn = x.get("minsz") or Decimal(0)
@@ -1574,7 +1588,7 @@ def gd_lsize(G, kd, k, lp, o=None):
     回傳 gd_size 的欄位＋amt（這一層的金額：現貨＝每層U 或最低金額、空單＝保證金）、up（True＝自動調高）。"""
     z = gd_size(G, kd, k, lp, o)
     if z["ok"]:
-        z.update(amt=G["amt"], up=False)
+        z.update(amt=gd_la(G, kd, k), up=False)             # v20.4.0：S＝每層U×2
         return z
     x = G.get(kd) or {}
     lot = x.get("lot") or GD_LOT0
@@ -1603,7 +1617,7 @@ def gd_pamt(G, p):
 
 def gd_lu(G, p):
     """v18.4：這一單進場時的每層U（中途改每層U 之前進場的單照原本的；沒記的＝現在的每層U）。"""
-    return p.get("lu") or G["amt"]
+    return p.get("lu") or gd_la(G, p["kind"], p["k"])      # v20.4.0：沒記的＝現在的每層U（S×2）
 
 def gd_qs(v, lot, extra=0):
     """數量的寫法：照數量單位的小數位數（extra＝多幾位，零頭、手續費用），往下取。"""
@@ -1780,7 +1794,7 @@ def gd_pos(G, kd, k, ent, t, px_hit, t_ord):
          "sl": None, "tp": None, "sl_g": None, "tp_g": None, "pend": None,
          "t_arm": None, "arm_px": None, "n_mv": 0, "n_tp": 0, "hi": None, "tp_t": 0.0, "sl_t": 0.0, "fu": Decimal(0), "fn": 0,
          "mfe": max(g0, Decimal(0)), "mae": min(g0, Decimal(0)), "told": False, "out": None}
-    p["lu"] = G["amt"]                                     # v18.4：這一單進場時的每層U（之後改每層U 不影響這一單）
+    p["lu"] = gd_la(G, kd, k)                              # v18.4：這一單進場時的每層U（之後改每層U 不影響這一單）；v20.4.0：S＝×2
     if z["up"]:
         p["amt"], p["up"] = z["amt"], True                 # v17.0.3：這一單的金額＝最低金額
     if kd == "sp":
@@ -2248,6 +2262,9 @@ def gd_start_lines(G, mpx, now, info=None):
                 lv = [gd_lev(G, k, o) for k in ks]
                 lt = f"{pct(lv[0])}X" if max(lv) == lv[0] else f"{pct(lv[0])}X～{max(lv):.2f}X"   # v20.3.0：每一層都一樣（1X 的帳戶）＝只寫一個
                 L.append(f"{GD_MK['sw']}{x}{abs(ks[0]):02d}～{x}{abs(ks[-1]):02d} {nm} {lt}({gd_ab(a)})")
+            mu = gd_lmul("sw", 1 if x == "S" else -1)
+            if mu != 1:                                    # v20.4.0（1111 2026-12-07）：S 每一層用每層U×2
+                L.append(f"{GD_MK['sw']}{x} 每層{pct(gd_la(G, 'sw', 1 if x == 'S' else -1))}U(每層U×{pct(mu)})")
     if G["has"]["S"] or G["has"]["D"]:
         L += ["", f"強平(每個帳戶{GD_BLK}單一起)"]
         for x in "SD":
@@ -2356,7 +2373,7 @@ def gd_acc_lines(G, pxs, liq=False, status=False):
     fu = sum((A[k]["fu"] for k in ks), Decimal(0))
     u = sum((A[k]["u"] for k in ks), Decimal(0))
     amt = G["amt"]
-    if G.get("mix"):                                       # v18.4：中途改過每層U → % ＝每一單的 % 相加（每一單照自己的金額）
+    if G.get("mix") or (G["has"].get("S") and gd_lmul("sw", 1) != 1):   # v18.4：中途改過每層U → % ＝每一單的 % 相加；v20.4.0：S 每層U×2 也是
         P = lambda k: sum((A[x].get(k, Decimal(0)) for x in ks), Decimal(0))
         pg, pf, pd = P("gp"), P("fp"), P("fdp")
     else:
@@ -3400,7 +3417,7 @@ def gd_round_lines(G, o):
         for kd, k in gd_side_layers(x):
             lp = gd_lpx(o, kd, k, G[kd]["tick"])
             z = gd_lsize(G, kd, k, lp, o)
-            v = z["q"] * lp / (G["amt"] * z["lev"])
+            v = z["q"] * lp / (gd_la(G, kd, k) * z["lev"])        # v20.4.0：S 跟每層U×2 比
             if best is None or v < best[0]:
                 best = (v, gd_nm(kd, k))
         r[x] = best
@@ -4183,7 +4200,7 @@ def rg_onew(G, kd, k, px, now):
     """一張進場單（還沒送）：數量、金額照 /runt（gd_lsize）。"""
     z = gd_lsize(G, kd, k, px)
     return {"k": k, "px": px, "t": now, "kd": kd, "acct": gd_kacct(kd, k), "sz": z["q"] if kd == "sp" else z["ct"],
-            "amt": z["amt"], "up": bool(z["up"]), "lev": z["lev"], "lu": G["amt"], "clid": None, "oid": None, "busy": False,
+            "amt": z["amt"], "up": bool(z["up"]), "lev": z["lev"], "lu": gd_la(G, kd, k), "clid": None, "oid": None, "busy": False,
             "cxl": False, "cxl_t": 0.0, "t_s": 0.0, "amb": False, "acc": Decimal(0), "drop": False, "keep": False}
 
 def rg_body(G, o):
@@ -4659,7 +4676,7 @@ def rg_pos_new(G, o, od):
             p.update(qty=acc, got=acc, fee_b=Decimal(0), fee_in=fee, ct=None)
     else:
         p.update(qty=acc * (G["sw"].get("ctval") or Decimal(1)), ct=acc, fee_in=fee)
-    p["lu"] = o.get("lu") or G["amt"]
+    p["lu"] = o.get("lu") or gd_la(G, p["kind"], p["k"])
     full = o["amt"] if o.get("up") else p["lu"]
     if o.get("sz") and acc < o["sz"]:
         p["amt"], p["part"] = full * acc / o["sz"], True   # 部分成交：金額照成交的比例
@@ -5681,7 +5698,7 @@ GD_ASK = ("📝 請輸入 /runt 參數(直接打參數,不用打 /runt)\n"      
           f" S＝🈴做空 S01～S{gd_n('S'):02d}(原點上面)\n"
           f" D＝🈴做多 D01～D{gd_n('D'):02d}(原點下面)\n"
           f"L、U、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%(D 跟 L 同價),S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
-          f"每 {GD_BLK} 層一個帳戶({gd_acct_txt()}),合約每個帳戶第一層 {gd_alev_txt()}(1X＝每層 1X,其他後面同一個強平價;槓桿不用打)\n"
+          f"每 {GD_BLK} 層一個帳戶({gd_acct_txt()}),合約每個帳戶第一層 {gd_alev_txt()}(1X＝每層 1X,其他後面同一個強平價;槓桿不用打);S 每層用每層U×{pct(GD_XMUL.get('S', 1))}\n"
           "同一個幣種一組(幣種數量不限;同一個幣只能在一個 bot 下)\n"
           "進行中的幣改每層U:幣種 每層U(例 SUIUSDT 3U)\n"
           "每層U 要加 U,埋伏點要加 %")
@@ -5898,7 +5915,7 @@ async def gd_amt_change(u, G, amt, retry):
     held = [p for p in G["pos"] if not p["out"]]
     for p in held:
         if p.get("lu") is None:
-            p["lu"] = old                                  # 抱著的單照原本的金額
+            p["lu"] = gd_la(G, p["kind"], p["k"], old)     # 抱著的單照原本的金額（v20.4.0：S＝×2）
     if not G.get("mix"):
         gd_agg_pc(G, old)
     n_ord = 0
@@ -5927,8 +5944,8 @@ async def gd_amt_change(u, G, amt, retry):
     lus = sorted({gd_lu(G, p) for p in held}) or [old]
     L = [f"✅ /{gd_M(G).cmd} {gd_M(G).tag}{sym} 每層U {pct(old)}U→{pct(amt)}U", "",
          f"持倉 {len(held)}單 照原本 {'、'.join(pct(v) + 'U' for v in lus)}(SL/TP損益不變)",
-         f"掛單 {n_ord}張 撤掉換成 {pct(amt)}U",
-         f"之後新掛的單都用 {pct(amt)}U"]
+         f"掛單 {n_ord}張 撤掉換成 {pct(amt)}U{gd_xs_txt(G, amt)}",
+         f"之後新掛的單都用 {pct(amt)}U{gd_xs_txt(G, amt)}"]
     if G["has"]["S"] or G["has"]["D"]:
         L.append("槓桿/強平價不變(照原點)")
     real = bool(G.get("real"))
@@ -6192,7 +6209,7 @@ async def cmd_coins(u, c):
                     mins[x] = "沒有現貨" if x in "LU" else "沒有合約"
                 else:
                     v = gd_side_min(H, x, o)
-                    mins[x] = f"{v * len(gd_side_layers(x)):.2f}U" if v is not None else "不行"   # 33 層的預算（L 含 L00）
+                    mins[x] = f"{v * gd_lmul(*gd_first(x)) * len(gd_side_layers(x)):.2f}U" if v is not None else "不行"   # 33 層的預算（L 含 L00）；v20.4.0：S×2
             tk = (sp or sw)["tick"]
             spn = f"{Decimal(sp['minsz']).normalize():f}顆" if sp else "沒有現貨"   # v17.0.5（1111 2026-10-20）：現貨最少幾顆（OKX 最小數量）
             head = f"{sym} {rt_q(o, tk)}|{spn}|" + (f"{pct(sw['maxlev'])}X|{sw['minsz'] * sw['ctval'] * (last or o):.2f}U" if sw else "沒有合約")
@@ -6527,7 +6544,7 @@ async def cmd_menu(u, c):
         f"v20.0 L、U、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%（D 跟 L 同價）、S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
         f"　每 {GD_BLK} 層一個帳戶：" + "｜".join(f"{a} {b * GD_BLK + 1:02d}～{(b + 1) * GD_BLK:02d}" + "".join(f"（沒有 {x}）" for x in "LUSD" if b >= gd_nab(x)) for b, a in enumerate(GD_XACCT))
         + "（L00 在第一個帳戶；雙向持倉＋逐倉：每個帳戶的 S、D 各自一個倉位，各自 10 單一起強平）；"
-        f"合約每個帳戶第一層 {gd_alev_txt()}（o1111o～o5555o）；1X 的帳戶每一層都 1X，其他後面拉到跟第一層同一個強平價的最大倍數（最高 {pct(GD_LCAP)}X；算不出來＝跟前一層一樣，例 D45～D50＝D44）\n"
+        f"S 每一層用每層U×{pct(GD_XMUL.get('S', 1))}（保證金；例 每層U 1U＝S 每層 2U）；合約每個帳戶第一層 {gd_alev_txt()}（o1111o～o5555o）；1X 的帳戶每一層都 1X，其他後面拉到跟第一層同一個強平價的最大倍數（最高 {pct(GD_LCAP)}X；算不出來＝跟前一層一樣，例 D45～D50＝D44）\n"
         f"　每一個 bot（o1111o～o6666o）都可以下 LSUD，單都放在 {GD_XACCT[0]}～{GD_XACCT[-1]}；同一個幣只能在一個 bot 下\n"
         "　原點：有 L＝現價下方埋伏點% 掛 💰L00 現貨買，成交價＝🩵原點；沒有 L＝/runt 那一刻的現價直接當原點。原點到 /stoprunt 都不動\n"
         "　掛單：一組最多 3 張：現價下面最近一格（沒有持倉的）💰現貨買、🈴做多；現價上面最近一格 🈴做空；跟著價格換格；一律限價（post-only）\n"
@@ -6546,7 +6563,7 @@ async def cmd_menu(u, c):
         "撤掉那個方向的掛單、不再掛新單；持倉照規則（SL/TP 照常移動）跑到出場為止，出場完通知；剩下的方向全停＝策略結束（BOT 不平倉）\n"
         "/run 幣種 方向 每層U 埋伏點%（OKX 真的下單）：規則跟 /runt 一模一樣；掛單＝OKX post-only、SL/TP＝每一單一張 OKX OCO（移動＝改單）；"
         "成交、出場、手續費、資金費、強平價都查 OKX；合約 OKX 槓桿設成每個帳戶最高那一層、成交後保證金補到每層U（強平價＝設計）；/stop 同 /stoprunt（BOT 不平倉）\n"
-        f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、資產＝OKX 總資產估值、可用、佔用、未實現(幾幣種)、資金帳戶(有錢才列)、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|U|D|S＝每一層都下得了的最少每層U×層數，L 含 L00） ③恐懼貪婪指數＋美債10年|30年殖利率（近28天，一天一行）\n"
+        f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、資產＝OKX 總資產估值、可用、佔用、未實現(幾幣種)、資金帳戶(有錢才列)、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|U|D|S＝每一層都下得了的最少每層U×層數（S 每層U×2），L 含 L00） ③恐懼貪婪指數＋美債10年|30年殖利率（近28天，一天一行）\n"
         f"/amp 週期　振幅分析：週期 {'/'.join(AMP_TF)}，一次 {AMP_N} 根K線，照 /coins 的幣種一個一頁\n"
         "/vps VPS 狀況：CPU、限速、記憶體、硬碟；每個帳戶的 CPU、記憶體、WS 斷線、價格延遲\n"
         "/check 健檢｜/check api｜/check log\n"
