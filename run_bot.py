@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.4.4"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.4.5"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -1311,7 +1311,7 @@ RN_SAVE_GAP = 1.0                       # v13.8：有事情最快 1 秒存一次
 #   v17.0：舊 /run、/stop 拿掉；出場規則 rn_rule 留著（v17.1 的 /run 用同一個）。
 # 方向（1111 2026-10-17 恢復）：L、S、U 任意組合（LSU、S、US…，順序隨便打，畫面照打的顯示）：
 #   L＝💰現貨 L00～L33（原點和原點下面）、U＝💰現貨 U01～U33（原點上面）、S＝🈴空單 S01～S33（原點上面，跟 U 同價）。沒開的那一邊不掛。
-# 原點：有 L＝現價×(1−埋伏點%) 掛 💰L00 現貨買，成交價＝🩵原點；沒有 L＝/runt 那一刻查到的現價直接當原點（不買，埋伏點% 不用）。
+# 原點：有 L＝現價×(1−埋伏點%) 掛 💰L00 現貨買，成交價＝🏳️‍🌈原點；沒有 L＝/runt 那一刻查到的現價直接當原點（不買，埋伏點% 不用）。
 #   原點到 /stoprunt 都不動；沒有「輪」、全部出場也不等 111 秒、不換原點。
 # 格子：離原點每 3%（GD_STEP）：L01～L33（−3%～−99%）、U01～U33、S01～S33（+3%～+99%）；超過 ±99% 不掛。
 #   現貨買單價往下取 tick、空單往上取 tick。
@@ -1396,8 +1396,9 @@ FD_SIM_GAP = 5                                         # 每 5 秒寫一次自�
 FD_SIM_OLD = 60                                        # 別人的紀錄超過 60 秒沒更新（那個 bot 沒在跑）＝不算
 FD_SIM = {"t": 0.0, "ext": {}}                         # 別人的（帳戶 → [佔用, 已實現]）
 GD_MK      = {"sp": "💰", "sw": "🈴"}   # 1111：現貨 💰、合約 🈴
-GD_ORG     = "🩵"                       # 原點
-GD_IN      = "🟣"                       # 進場
+GD_ORG     = "🏳️‍🌈"                       # 原點（v20.4.5（1111 2026-12-08）：🩵 → 🏳️‍🌈）
+GD_ACC_MK  = "🟢"                       # 累計（v20.4.5（1111 2026-12-08）：💚 → 🟢；出場、強平通知、/status 一起）
+GD_IN      = "🟢"                       # 進場（v20.4.5（1111 2026-12-08）：🟣 → 🟢）
 GD_FULL    = "🈵"                       # 最🈵金額
 GD_IND     = "     "                    # 進場通知第 2、3、5 行前面的空白（1111 畫面）
 GD_CXL_IND = " " * 11                   # /stoprunt 撤單第 2 行起前面的空白（對齊第一行的層名）
@@ -2424,15 +2425,15 @@ def gd_acc_lines(G, pxs, liq=False, status=False, brief=False, cells=True):
     if brief:                                              # v20.4.2：出場通知不列每一格，累計放最下面
         L = [f"{r[0]} {a}|{b}" for r, a, b in zip(rows, x, y)]
         L[-1] += E.pnl_emoji(rn_q4(u))
-        return L + [gd_hold_line(G, gd_held(G), gd_pxs(G, pxs)), f"累計💚{n}單({gd_md(G['t_run'])} 開始)"]
+        return L + [gd_hold_line(G, gd_held(G), gd_pxs(G, pxs)), f"累計{GD_ACC_MK}{n}單({gd_md(G['t_run'])} 開始)"]
     cs = rn_pad([f"{A[k]['n']}單{rn_sp(A[k]['net'])}" for k in ks])
     rd = gd_acc_liq(G, ks, pxs) if liq else {}
     cs = [c + (f"🔴{rd[k]}" if k in rd else "") for k, c in zip(ks, cs)]
     if status:                                             # v20.0.3（1111 2026-10-27 畫面）/status：每一格 → 最後一行 累計🟰19單(… 開始)；拿掉 損益 那一行
-        L = ([f"{k}🟰{c}" for k, c in zip(ks, cs)] if cells else []) + [f"累計💚{n}單({gd_md(G['t_run'])} 開始)"]   # v20.0.7（1111 2026-10-30）：🟰 改 💚
+        L = ([f"{k}🟰{c}" for k, c in zip(ks, cs)] if cells else []) + [f"累計{GD_ACC_MK}{n}單({gd_md(G['t_run'])} 開始)"]   # v20.0.7（1111 2026-10-30）：🟰 改 💚
     else:
         L = ([f"{k}🟰{c}" for k, c in zip(ks, cs)]                                        # 每一格 U01🟰1單+0.38%
-             + [f"累計💚{n}單({gd_md(G['t_run'])} 開始)"])   # v20.1.6（1111 2026-11-07 畫面）：累計 放到每一格下面；損益 拿掉（下面有淨損益）；v20.1.7 加 💚（跟 /status 一樣）
+             + [f"累計{GD_ACC_MK}{n}單({gd_md(G['t_run'])} 開始)"])   # v20.1.6（1111 2026-11-07 畫面）：累計 放到每一格下面；損益 拿掉（下面有淨損益）；v20.1.7 加 💚（跟 /status 一樣）
     L += [""] + [f"{r[0]} {a}|{b}" for r, a, b in zip(rows, x, y)]
     L[-1] += E.pnl_emoji(rn_q4(u))
     return L + [gd_hold_line(G, gd_held(G), gd_pxs(G, pxs))]
@@ -2480,7 +2481,7 @@ def gd_liq_lines(G, items):
     return L + [""] + gd_acc_lines(G, {"sw": px}, brief=True) + ["", f"時間:{hhmmss()}"]   # v20.4.4：累計每一格不列（跟出場通知一樣）
 
 GD_S01_MK = "🔴"                                           # v18.5.5（1111 2026-10-22）：/status 掛單中的 S01（S12、S23）後面
-GD_L00_MK = "🩵"                                           # v18.5.4（1111 2026-10-22）：/status L00（原點）那一行後面；v20.0.3（1111 2026-10-27）⏺️ 改 🩵
+GD_L00_MK = GD_ORG                                         # v20.4.5（1111 2026-12-08）：原點的記號一律 🏳️‍🌈；v18.5.4（1111 2026-10-22）：/status L00（原點）那一行後面；v20.0.3（1111 2026-10-27）⏺️ 改 🩵
 
 
 def gd_ord_mk(kd, k):
@@ -6599,7 +6600,7 @@ async def cmd_menu(u, c):
         + "（L00 在第一個帳戶；雙向持倉＋逐倉：每個帳戶的 S、D 各自一個倉位，各自 10 單一起強平）；"
         f"S 每一層用每層U×{pct(GD_XMUL.get('S', 1))}（保證金；例 每層U 1U＝S 每層 2U）；合約每個帳戶第一層 {gd_alev_txt()}（o1111o～o5555o）；1X 的帳戶每一層都 1X，其他後面拉到跟第一層同一個強平價的最大倍數（最高 {pct(GD_LCAP)}X；算不出來＝跟前一層一樣，例 D45～D50＝D44）\n"
         f"　每一個 bot（o1111o～o6666o）都可以下 LSUD，單都放在 {GD_XACCT[0]}～{GD_XACCT[-1]}；同一個幣只能在一個 bot 下\n"
-        "　原點：有 L＝現價下方埋伏點% 掛 💰L00 現貨買，成交價＝🩵原點；沒有 L＝/runt 那一刻的現價直接當原點。原點到 /stoprunt 都不動\n"
+        "　原點：有 L＝現價下方埋伏點% 掛 💰L00 現貨買，成交價＝🏳️‍🌈原點；沒有 L＝/runt 那一刻的現價直接當原點。原點到 /stoprunt 都不動\n"
         "　掛單：一組最多 3 張：現價下面最近一格（沒有持倉的）💰現貨買、🈴做多；現價上面最近一格 🈴做空；跟著價格換格；一律限價（post-only）\n"
         f"　出場：每一層各自：{arm}SL＝距離現價−{RN_SL_DIST:.2f}%、TP＝距離現價+{RN_TP_FIRST:.2f}%（做空相反）；"
         f"之後 SL＝現價−{RN_SL_DIST:.2f}%（每秒 {round(1 / RN_SL_STEP)} 次）、TP＝現價+{RN_TP_DIST:.2f}%（{pct(RN_TP_STEP)} 秒 1 次），都只往獲利方向移動；"
