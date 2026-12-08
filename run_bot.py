@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.4.7"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.5.0"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -1362,6 +1362,7 @@ GD_DIRS    = "LSUD"           # v16.0（1111 2026-10-19）：L、S、U、D；v18
 GD_XACCT   = ("o1111o", "o2222o", "o3333o", "o4444o", "o5555o")   # 第 1～10 層、11～20、21～30、31～40、41～50 放的帳戶
 GD_LIQ_IND = " " * 9                               # v18.2 開始通知 強平 第 2、3 行前面的空白（對齊 🈴S 後面的帳戶）
 GD_BLK     = 10                                    # v20.0：一個帳戶 10 層（v18 11 層）
+GD_UP1X    = {"STRKUSDT"}                               # v20.5.0（1111 2026-12-08「只針對STRKUSDT來修改, 讓我先測試一個月」）：合約低於 1X 的層多買 1 次（張數往上取）→ 不低於 1X，保證金照實際倉位
 GD_XMUL    = {"S": Decimal("2")}                     # v20.4.0（1111 2026-12-07「S的所有50層,都用參數的2倍金額去交易」）：S 每一層＝每層U×2（保證金；倉位＝保證金×槓桿）
 GD_ALEVX   = {"S": (Decimal("1"), Decimal("1"), Decimal("1.5"), Decimal("1.5"), Decimal("1.5")),
               "D": (Decimal("1"), Decimal("1.5"), Decimal("1.7"), Decimal("2"), Decimal("2.5"))}
@@ -1627,6 +1628,12 @@ def gd_lsize(G, kd, k, lp, o=None):
     z = gd_size(G, kd, k, lp, o)
     if z["ok"]:
         z.update(amt=gd_la(G, kd, k), up=False)             # v20.4.0：S＝每層U×2
+        if kd == "sw" and G.get("sym") in GD_UP1X:         # v20.5.0：往下取之後倉位 < 保證金（低於 1X）→ 多買 1 次，保證金＝倉位÷槓桿（至少每層U）
+            x = G.get("sw") or {}
+            lot, ctv = x.get("lot") or GD_LOT0, x.get("ctval") or Decimal(1)
+            if z["ct"] * ctv * lp < z["amt"]:
+                ct = (z["amt"] / (lp * ctv) / lot).to_integral_value(rounding=ROUND_CEILING) * lot
+                z.update(q=ct * ctv, ct=ct, amt=max(z["amt"], ct * ctv * lp / z["lev"]), up=True, x1=True)
         return z
     x = G.get(kd) or {}
     lot = x.get("lot") or GD_LOT0
@@ -1724,8 +1731,16 @@ def gd_prm(G, p=None):
 
 def gd_bprm(G, p):
     """v17.0.7 出場通知「本單」那一行：合約＝槓桿X 金額U、現貨＝金額U；自動用最低金額的層寫那一層實際的金額（損益 % 的分母）。"""
-    a = pct(gd_lu(G, p)) if not (p.get("up") or p.get("part")) else f"{gd_pamt(G, p).quantize(Decimal('0.01'), rounding=ROUND_CEILING)}"
+    a = gd_mg_txt(G, p)
     return (f"{gd_alev_s(G, p)}X " if p["kind"] == "sw" else "") + f"{a}U"   # v18.5.2：實際槓桿
+
+def gd_mg_txt(G, p):
+    """這一單的金額（保證金）寫法：照每層U；自動用最低金額／部分成交＝實際（2 位小數往上取）；v20.5.0 多買 1 次補足 1X（x1）＝實際（2 位小數，跟倉位一樣）。"""
+    if p.get("x1"):
+        return f"{gd_pamt(G, p).quantize(Decimal('0.01'))}"
+    if p.get("up") or p.get("part"):
+        return f"{gd_pamt(G, p).quantize(Decimal('0.01'), rounding=ROUND_CEILING)}"
+    return pct(gd_lu(G, p))
 
 def gd_cap(G):
     """合約槓桿上限：20X；那個幣 OKX 最高更低照 OKX。"""
@@ -1835,6 +1850,8 @@ def gd_pos(G, kd, k, ent, t, px_hit, t_ord):
     p["lu"] = gd_la(G, kd, k)                              # v18.4：這一單進場時的每層U（之後改每層U 不影響這一單）；v20.4.0：S＝×2
     if z["up"]:
         p["amt"], p["up"] = z["amt"], True                 # v17.0.3：這一單的金額＝最低金額
+    if z.get("x1"):
+        p["x1"] = True                                     # v20.5.0：多買 1 次補足 1X
     if kd == "sp":
         p["got"] = z["q"] * (1 - gd_fee(G, gd_fkey("sp", k))[0] / 100)
     return p
@@ -2378,9 +2395,9 @@ def gd_fill_qty(G, p):
         up += ["(部分成交,金額照成交的比例)"] if p.get("part") else []                    # v19.0：實盤部分成交
         return ([f"買{rn_q4(p['qty'] * p['ent'])}U"]   # v20.1.4（1111 2026-11-02）：顆數（買、手續費、實得）拿掉
                 + (["(補滿:跟之前部分成交的合成一單)"] if p.get("merged") else []) + up)   # v20.1.5（1111 2026-11-04 畫面）
-    mg = pct(gd_lu(G, p)) if not (p.get("up") or p.get("part")) else f"{gd_pamt(G, p).quantize(Decimal('0.01'), rounding=ROUND_CEILING)}"
+    mg = gd_mg_txt(G, p)
     return ([f"倉位{(p['qty'] * p['ent']).quantize(Decimal('0.01'))}U|保證金{mg}U"]   # v20.1.4（1111 2026-11-02）：張數、顆數拿掉
-            + ([f"(每層{pct(gd_lu(G, p))}U 不夠,自動用最低金額)"] if p.get("up") else [])
+            + ([f"(每層{pct(gd_lu(G, p))}U 不夠,自動用最低金額)"] if p.get("up") and not p.get("x1") else [])   # v20.5.0：補足 1X 的不寫
             + (["(部分成交,保證金照成交的比例)"] if p.get("part") else []))
 
 def gd_acc_liq(G, ks, pxs):
@@ -3170,7 +3187,7 @@ def gd_dump(G):
                 "arm_px": s(p["arm_px"]), "n_mv": p["n_mv"], "n_tp": p.get("n_tp", 0), "hi": s(p["hi"]), "tp_t": p.get("tp_t", 0.0), "sl_t": p.get("sl_t", 0.0),
                 "mfe": str(p["mfe"]), "mae": str(p["mae"]), "fu": str(p.get("fu", 0)), "fn": p.get("fn", 0),
                 "ct": s(p.get("ct")), "got": s(p.get("got")),                            # v17.0：張數、現貨實得顆數
-                "amt": s(p.get("amt")), "up": bool(p.get("up")), "lu": s(p.get("lu")),   # v17.0.3：自動調高的層；v18.4：進場時的每層U
+                "amt": s(p.get("amt")), "up": bool(p.get("up")), "x1": bool(p.get("x1")), "lu": s(p.get("lu")),   # v17.0.3（v20.5.0：x1）：自動調高的層；v18.4：進場時的每層U
                 **(rg_pdump(p) if G.get("real") else {})}   # v19.0：實盤的 OKX 單號、張數、手續費、條件單
     O = lambda o: None if not o else {"k": o.get("k", 0), "px": str(o["px"]), "t": o["t"], **(rg_odump(o) if G.get("real") else {})}
     return {"v": 200, "sym": G["sym"], "dir": G["dir"], "amt": str(G["amt"]), "off": str(G["off"]),   # v20.0（v18.0＝180）
@@ -3258,7 +3275,7 @@ async def gd_rec_one(app, d, names, M=None):
                          "t_arm": y.get("t_arm"), "arm_px": D(y.get("arm_px")), "n_mv": int(y.get("n_mv", 0)), "n_tp": int(y.get("n_tp", 0)),
                          "hi": D(y.get("hi")), "tp_t": float(y.get("tp_t") or 0.0), "sl_t": float(y.get("sl_t") or 0.0), "mfe": Decimal(y.get("mfe", "0")),
                          "mae": Decimal(y.get("mae", "0")), "fu": Decimal(y.get("fu", "0")), "fn": int(y.get("fn", 0)),
-                         "ct": D(y.get("ct")), "got": D(y.get("got")), "amt": D(y.get("amt")), "up": bool(y.get("up")), "lu": D(y.get("lu")),
+                         "ct": D(y.get("ct")), "got": D(y.get("got")), "amt": D(y.get("amt")), "up": bool(y.get("up")), "x1": bool(y.get("x1")), "lu": D(y.get("lu")),
                          "told": True, "out": None})
         if M.real:
             rg_pload(G["pos"][-1], y)                      # v19.0：OKX 單號、張數、手續費、條件單
@@ -4046,7 +4063,7 @@ RG_WAKE = None
 WS_PRI_URL = "wss://ws.okx.com/ws/v5/private"    # v20.1.2：8443 → 443（OKX 公告；8443 登入前會先送 notice 64010）
 RG_PKEEP = ("real", "acct", "oid", "sz", "fee_in", "fee_b", "ssz", "aid", "aid_x", "n_acx", "manual", "part", "xoid", "acl_wait", "t_aw",
             "tiny", "merged")                              # v20.1.5：未滿（現貨低於 OKX 最小）、補滿合併（之前那一單的 OKX 單號）
-RG_OKEEP = ("kd", "acct", "sz", "amt", "up", "lev", "lu", "clid", "oid", "cxl", "t_s", "drop", "keep", "fill")   # v20.1.5：fill＝補滿未滿的那一張
+RG_OKEEP = ("kd", "acct", "sz", "amt", "up", "x1", "lev", "lu", "clid", "oid", "cxl", "t_s", "drop", "keep", "fill")   # v20.1.5：fill＝補滿未滿的那一張
 
 
 def rg_wake():
@@ -4242,7 +4259,7 @@ def rg_oload(o, slot=True):
         return None
     D_ = lambda v: None if v in (None, "None") else Decimal(v)
     x = {"k": int(o.get("k", 0)), "px": Decimal(o["px"]), "t": float(o["t"]), "kd": o.get("kd") or "sp", "acct": o.get("acct") or gd_kacct(o.get("kd") or "sp", int(o.get("k", 0))),
-         "sz": D_(o.get("sz")), "amt": D_(o.get("amt")), "up": bool(o.get("up")), "lev": D_(o.get("lev")) or Decimal(1), "lu": D_(o.get("lu")),
+         "sz": D_(o.get("sz")), "amt": D_(o.get("amt")), "up": bool(o.get("up")), "x1": bool(o.get("x1")), "lev": D_(o.get("lev")) or Decimal(1), "lu": D_(o.get("lu")),
          "clid": o.get("clid"), "oid": o.get("oid"), "busy": False, "cxl": bool(o.get("cxl")), "cxl_t": 0.0,
          "t_s": float(o.get("t_s") or 0) or time.time(), "amb": bool(o.get("clid") and not o.get("oid")), "acc": Decimal(0),
          "drop": bool(o.get("drop")), "keep": bool(o.get("keep")), "fill": bool(o.get("fill"))}
@@ -4254,7 +4271,7 @@ def rg_onew(G, kd, k, px, now):
     """一張進場單（還沒送）：數量、金額照 /runt（gd_lsize）。"""
     z = gd_lsize(G, kd, k, px)
     return {"k": k, "px": px, "t": now, "kd": kd, "acct": gd_kacct(kd, k), "sz": z["q"] if kd == "sp" else z["ct"],
-            "amt": z["amt"], "up": bool(z["up"]), "lev": z["lev"], "lu": gd_la(G, kd, k), "clid": None, "oid": None, "busy": False,
+            "amt": z["amt"], "up": bool(z["up"]), "x1": bool(z.get("x1")), "lev": z["lev"], "lu": gd_la(G, kd, k), "clid": None, "oid": None, "busy": False,
             "cxl": False, "cxl_t": 0.0, "t_s": 0.0, "amb": False, "acc": Decimal(0), "drop": False, "keep": False}
 
 def rg_body(G, o):
@@ -4738,6 +4755,8 @@ def rg_pos_new(G, o, od):
         p["amt"] = full
     if o.get("up"):
         p["up"] = True
+    if o.get("x1"):
+        p["x1"] = True                                     # v20.5.0：多買 1 次補足 1X 的單
     rg_ev("fill", G, nm=gd_nm(kd, k), acct=o["acct"], oid=od.get("ordId"), ent=ent, sz=acc, fee=od.get("fee"), feeCcy=fccy, t_in=t_in,
           state=od.get("state"))
     rg_gen(G, p)
