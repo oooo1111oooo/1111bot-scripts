@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.5.1"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.5.2"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -6612,7 +6612,7 @@ async def cmd_menu(u, c):
         f"/status all｜幣種 現況（一定要打；沒打＝等你輸入 {ST_SEC} 秒）：all＝最上面資金（每個帳戶一段）＋全部幣種；幣種＝只看那個幣（例 /status STRKUSDT、/status STRK）；"
         "後面加 details＝每一層、累計每一格的明細（例 /status all details）；沒加＝現價後面寫掛著單的層（沒有＝掛單🈳）\n"
         "/summary 本日戰報（總表＋分幣種）；每天 00:00 自動發前一天的\n"
-        "/runt 幣種 方向 每層U 埋伏點%（模擬，不下單）：固定原點隱形網格＝💰現貨做多＋🈴合約做空、做多\n"
+        "/run 幣種 方向 每層U 埋伏點%（OKX 真的下單）：固定原點隱形網格＝💰現貨做多＋🈴合約做空、做多\n"
         f"　方向：L、S、U、D 任意組合。L＝💰現貨 L00～L{gd_n('L'):02d}（原點和原點下面）、U＝💰現貨 U01～U{gd_n('U'):02d}（原點上面）、"
         f"S＝🈴做空 S01～S{gd_n('S'):02d}（原點上面）、D＝🈴做多 D01～D{gd_n('D'):02d}（原點下面）；"
         f"v20.0 L、U、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%（D 跟 L 同價）、S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
@@ -6620,23 +6620,23 @@ async def cmd_menu(u, c):
         + "（L00 在第一個帳戶；雙向持倉＋逐倉：每個帳戶的 S、D 各自一個倉位，各自 10 單一起強平）；"
         f"S 每一層用每層U×{pct(GD_XMUL.get('S', 1))}（保證金；例 每層U 1U＝S 每層 2U）；合約每個帳戶第一層 {gd_alev_txt()}（o1111o～o5555o）；1X 的帳戶每一層都 1X，其他後面拉到跟第一層同一個強平價的最大倍數（最高 {pct(GD_LCAP)}X；算不出來＝跟前一層一樣，例 D45～D50＝D44）\n"
         f"　每一個 bot（o1111o～o6666o）都可以下 LSUD，單都放在 {GD_XACCT[0]}～{GD_XACCT[-1]}；同一個幣只能在一個 bot 下\n"
-        "　原點：有 L＝現價下方埋伏點% 掛 💰L00 現貨買，成交價＝⚪️原點；沒有 L＝/runt 那一刻的現價直接當原點。原點到 /stoprunt 都不動\n"
+        "　原點：有 L＝現價下方埋伏點% 掛 💰L00 現貨買，成交價＝⚪️原點；沒有 L＝/run 那一刻的現價直接當原點。原點到 /stop 都不動\n"
         "　掛單：一組最多 3 張：現價下面最近一格（沒有持倉的）💰現貨買、🈴做多；現價上面最近一格 🈴做空；跟著價格換格；一律限價（post-only）\n"
         f"　出場：每一層各自：{arm}SL＝距離現價−{RN_SL_DIST:.2f}%、TP＝距離現價+{RN_TP_FIRST:.2f}%（做空相反）；"
         f"之後 SL＝現價−{RN_SL_DIST:.2f}%（每秒 {round(1 / RN_SL_STEP)} 次）、TP＝現價+{RN_TP_DIST:.2f}%（{pct(RN_TP_STEP)} 秒 1 次），都只往獲利方向移動；"
         f"SL 最低 +{RN_SL_MIN:.2f}%；碰到＝市價出場；現貨只賣那一層\n"
         "　每層U：現貨每層買 U、合約每層保證金 U\n"
-        "　照 /run 的規則：數量照 OKX 單位往下取（合約保證金照樣每層U）；下的時候檢查 帳戶模式、雙向持倉、那個幣五個帳戶都沒有現貨、合約持倉、掛單、"
+        "　數量照 OKX 單位往下取（合約保證金照樣每層U）；下的時候檢查 帳戶模式、雙向持倉、那個幣五個帳戶都沒有現貨、合約持倉、掛單、"
         "每一邊的第一層下不下得了、可用夠不夠，不過就擋並告訴你怎麼改（後面每層U 不夠的層＝自動用那一層的最低金額，不擋）；"
         "資金＝真的可用 − 6 個 bot 的模擬佔用 ＋ 模擬已實現（每分鐘讀 OKX、每 5 秒共用），不夠那一張不掛；"
-        "手續費照帳戶費率、現貨買進從幣扣（零頭留在帳戶）；post-only 一掛就會成交＝被取消、下一拍重算；換格先撤單、確認撤掉再掛；"
+        "掛單＝OKX post-only 限價單，一掛就會成交＝被取消、下一拍重算；換格先撤單、確認撤掉再掛；"
+        "手續費照帳戶費率、現貨買進從幣扣（零頭留在帳戶）；成交、出場、手續費、資金費、強平價都查 OKX；"
+        "合約 OKX 槓桿設成每個帳戶最高那一層、成交後保證金補到每層U（強平價＝設計）；SL/TP＝每一單一張 OKX OCO（移動＝改單）；"
         f"SL/TP 改單照 OKX 額度（每 {pct(GD_AMEND_WIN)} 秒 {GD_AMEND_N} 次，每個帳戶的現貨一份、永續一份），超過時離現價最近的先改\n"
-        "　例：/runt SUIUSDT LSUD 5U 0.1%、/runt SUIUSDT LSU 5U 0.1%、/runt SUIUSDT LU 5U 0.1%\n"
-        "　v18.4 改每層U（進行中的幣）：/runt 幣種 每層U（例 /runt WLDUSDT 3U）：原點、槓桿、強平價不動；抱著的單照原本的金額；掛單撤掉換成新的金額；之後新掛的都用新的\n"
-        "/stoprunt 幣種 方向｜all 方向　停止 /runt（方向一定要打，例 /stoprunt SUIUSDT S＝只停 S、其他方向照跑；SUIUSDT LSUD＝全停）："
+        "　例：/run SUIUSDT LSUD 5U 0.1%、/run SUIUSDT LSU 5U 0.1%、/run SUIUSDT LU 5U 0.1%\n"
+        "　v18.4 改每層U（進行中的幣）：/run 幣種 每層U（例 /run WLDUSDT 3U）：原點、槓桿、強平價不動；抱著的單照原本的金額；掛單撤掉換成新的金額；之後新掛的都用新的\n"
+        "/stop 幣種 方向｜all 方向　停止策略（方向一定要打，例 /stop SUIUSDT S＝只停 S、其他方向照跑；SUIUSDT LSUD＝全停）："
         "撤掉那個方向的掛單、不再掛新單；持倉照規則（SL/TP 照常移動）跑到出場為止，出場完通知；剩下的方向全停＝策略結束（BOT 不平倉）\n"
-        "/run 幣種 方向 每層U 埋伏點%（OKX 真的下單）：規則跟 /runt 一模一樣；掛單＝OKX post-only、SL/TP＝每一單一張 OKX OCO（移動＝改單）；"
-        "成交、出場、手續費、資金費、強平價都查 OKX；合約 OKX 槓桿設成每個帳戶最高那一層、成交後保證金補到每層U（強平價＝設計）；/stop 同 /stoprunt（BOT 不平倉）\n"
         f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、資產＝OKX 總資產估值、可用、佔用、未實現(幾幣種)、資金帳戶(有錢才列)、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|U|D|S＝每一層都下得了的最少每層U×層數（S 每層U×2），L 含 L00） ③恐懼貪婪指數＋美債10年|30年殖利率（近28天，一天一行）\n"
         f"/amp 週期　振幅分析：週期 {'/'.join(AMP_TF)}，一次 {AMP_N} 根K線，照 /coins 的幣種一個一頁\n"
         "/vps VPS 狀況：CPU、限速、記憶體、硬碟；每個帳戶的 CPU、記憶體、WS 斷線、價格延遲\n"
@@ -6734,12 +6734,11 @@ async def _post_init(app):
     #   v11.1：timeframe 下面加 amp
     #   （週期改列 /timeframe；/tf 照樣可以打）
     CMDS = [BotCommand("status", "現況(幣種或all,可加details)"),                  # v20.4.1：/status 幣種
-            BotCommand("summary", "本日戰報（runt）"),
+            BotCommand("summary", "本日戰報"),
             BotCommand("coins", "帳戶＋幣種＋恐懼貪婪＋美債"),
             BotCommand("run", "網格（OKX 真的下單）"),       # v19.0
             BotCommand("stop", "停止run｜幣種 方向"),
-            BotCommand("runt", "網格（模擬，不下單）"),           # v15.0
-            BotCommand("stoprunt", "停止runt｜幣種 方向"),
+            # v20.5.1（1111 2026-12-10）：/runt、/stoprunt 從選單拿掉（不會誤觸）；指令本身還在（gd_cmd／gd_stop_cmd 共用），打得到
             BotCommand("amp", "振幅分析｜週期"),                 # v15.1：/price、/gap、/timeframe 拿掉
             BotCommand("check", "健檢｜api｜log"),
             BotCommand("menu", "說明"),
