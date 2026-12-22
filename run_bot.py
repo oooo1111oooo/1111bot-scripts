@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.5.5"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.5.6"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -1364,6 +1364,7 @@ GD_XACCT   = ("o1111o", "o2222o", "o3333o", "o4444o", "o5555o")   # 第 1～10 �
 GD_LIQ_IND = " " * 9                               # v18.2 開始通知 強平 第 2、3 行前面的空白（對齊 🈴S 後面的帳戶）
 GD_BLK     = 10                                    # v20.0：一個帳戶 10 層（v18 11 層）
 GD_UP1X    = {"STRKUSDT"}                               # v20.5.0（1111 2026-12-08「只針對STRKUSDT來修改, 讓我先測試一個月」）：合約低於 1X 的層多買 1 次（張數往上取）→ 不低於 1X，保證金照實際倉位
+GD_LMUL_L  = tuple(Decimal(x) for x in ("1", "2", "3", "4", "5"))   # v20.5.6（1111 2026-12-22「L00~L10 x1, L11~L20 x2, L21~L30 x3, L31~L40 x4, L41~L50 x5」）：L 每個帳戶（每 10 層）用每層U 的幾倍
 GD_XMUL    = {"S": Decimal("2")}                     # v20.4.0（1111 2026-12-07「S的所有50層,都用參數的2倍金額去交易」）：S 每一層＝每層U×2（保證金；倉位＝保證金×槓桿）
 GD_ALEVX   = {"S": (Decimal("1"), Decimal("1"), Decimal("1.5"), Decimal("1.5"), Decimal("1.5")),
               "D": (Decimal("1"), Decimal("1.5"), Decimal("1.7"), Decimal("2"), Decimal("2.5"))}
@@ -1591,8 +1592,23 @@ def gd_kacct(kd, k):
     return GD_XACCT[gd_blk(k)]
 
 def gd_lmul(kd, k):
-    """v20.4.0：這一層用每層U 的幾倍（S＝GD_XMUL["S"]＝2，其他＝1）。"""
-    return GD_XMUL.get("S", Decimal(1)) if kd == "sw" and k > 0 else Decimal(1)
+    """v20.4.0：這一層用每層U 的幾倍（S＝GD_XMUL["S"]＝2，其他＝1）。
+    v20.5.6：L（現貨 L00～L50）照帳戶：L00～L10 ×1、L11～L20 ×2、L21～L30 ×3、L31～L40 ×4、L41～L50 ×5（GD_LMUL_L）；D、U 還是 ×1。"""
+    if kd == "sw" and k > 0:
+        return GD_XMUL.get("S", Decimal(1))
+    if kd == "sp" and k <= 0:
+        return GD_LMUL_L[min(gd_blk(k), len(GD_LMUL_L) - 1)]
+    return Decimal(1)
+
+def gd_lmul_txt():
+    """v20.5.6（1111 2026-12-22 畫面）：L 每層U 倍數:L00～L10×1|L11～L20×2|L21～L30×3|L31～L40×4|L41～L50×5"""
+    n = gd_n("L")
+    return "L 每層U 倍數:" + "|".join(f"L{0 if b == 0 else b * GD_BLK + 1:02d}～L{min((b + 1) * GD_BLK, n):02d}×{pct(m)}"
+                                       for b, m in enumerate(GD_LMUL_L) if b * GD_BLK < n)
+
+def gd_mixmul(G):
+    """v20.5.6：這一組有沒有「每層金額不一樣」的方向（S×2、L×1～×5）→ 損益% 要用每一單的 % 相加。"""
+    return any(G["has"].get(x) and any(gd_lmul(kd, k) != 1 for kd, k in gd_side_layers(x)) for x in GD_DIRS)
 
 def gd_la(G, kd, k, amt=None):
     """v20.4.0：這一層的金額＝每層U（amt；沒給＝G["amt"]）×gd_lmul（S 2 倍）。"""
@@ -2431,7 +2447,7 @@ def gd_acc_lines(G, pxs, liq=False, status=False, brief=False, cells=True):
     fu = sum((A[k]["fu"] for k in ks), Decimal(0))
     u = sum((A[k]["u"] for k in ks), Decimal(0))
     amt = G["amt"]
-    if G.get("mix") or (G["has"].get("S") and gd_lmul("sw", 1) != 1):   # v18.4：中途改過每層U → % ＝每一單的 % 相加；v20.4.0：S 每層U×2 也是
+    if G.get("mix") or gd_mixmul(G):                      # v18.4：中途改過每層U → % ＝每一單的 % 相加；v20.4.0：S 每層U×2 也是；v20.5.6：L×1～×5 也是
         P = lambda k: sum((A[x].get(k, Decimal(0)) for x in ks), Decimal(0))
         pg, pf, pd = P("gp"), P("fp"), P("fdp")
     else:
@@ -4716,7 +4732,7 @@ def rg_tiny_join(G, p, o):
         p["amt"], p["part"] = (o["amt"] * p["qty"] / o["sz"]).quantize(Decimal("0.00000001")), True   # 未滿那一單已經不在了（例：手動賣掉）→ 金額照這一張的比例
     if t is not None:
         new_amt = (o["amt"] * (p["qty"] / o["sz"]) if o.get("fill") and o.get("amt") is not None and o.get("sz") else gd_pamt(G, p))
-        lu = p.get("lu") or G["amt"]
+        lu = p.get("lu") or gd_la(G, p["kind"], p["k"])   # v20.5.6：L 有倍數 → 沒記的照這一層的倍數
         amt = (new_amt + gd_pamt(G, t)).quantize(Decimal("0.00000001"))
         if abs(amt - lu) < Decimal("0.0001"):
             amt = lu                                       # 補滿＝剛好 1 層
@@ -5786,6 +5802,7 @@ GD_ASK = ("📝 請輸入 /runt 參數(直接打參數,不用打 /runt)\n"      
           f" D＝🈴做多 D01～D{gd_n('D'):02d}(原點下面)\n"
           f"L、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%(D 跟 L 同價),S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
           f"每 {GD_BLK} 層一個帳戶({gd_acct_txt()}),合約每個帳戶第一層 {gd_alev_txt()}(1X＝每層 1X,其他後面同一個強平價;槓桿不用打);S 每層用每層U×{pct(GD_XMUL.get('S', 1))}\n"
+          f"{gd_lmul_txt()}\n"                                  # v20.5.6（1111 2026-12-22 畫面）
           "同一個幣種一組(幣種數量不限;同一個幣只能在一個 bot 下)\n"
           "進行中的幣改每層U:幣種 每層U(例 SUIUSDT 3U)\n"
           "每層U 要加 U,埋伏點要加 %")
@@ -6296,7 +6313,7 @@ async def cmd_coins(u, c):
                     mins[x] = "沒有現貨" if x in "LU" else "沒有合約"
                 else:
                     v = gd_side_min(H, x, o)
-                    mins[x] = f"{v * gd_lmul(*gd_first(x)) * len(gd_side_layers(x)):.2f}U" if v is not None else "不行"   # 33 層的預算（L 含 L00）；v20.4.0：S×2
+                    mins[x] = f"{v * sum(gd_lmul(kd, k) for kd, k in gd_side_layers(x)):.2f}U" if v is not None else "不行"   # 50 層的預算（L 含 L00）；v20.4.0：S×2；v20.5.6：L 每一層照倍數加起來
             tk = (sp or sw)["tick"]
             spn = f"{Decimal(sp['minsz']).normalize():f}顆" if sp else "沒有現貨"   # v17.0.5（1111 2026-10-20）：現貨最少幾顆（OKX 最小數量）
             head = f"{sym} {rt_q(o, tk)}|{spn}|" + (f"{pct(sw['maxlev'])}X|{sw['minsz'] * sw['ctval'] * (last or o):.2f}U" if sw else "沒有合約")
@@ -6633,6 +6650,7 @@ async def cmd_menu(u, c):
         f"　每 {GD_BLK} 層一個帳戶：" + "｜".join(f"{a} {b * GD_BLK + 1:02d}～{(b + 1) * GD_BLK:02d}" + "".join(f"（沒有 {x}）" for x in GD_DIRS_RUN if b >= gd_nab(x)) for b, a in enumerate(GD_XACCT))
         + "（L00 在第一個帳戶；雙向持倉＋逐倉：每個帳戶的 S、D 各自一個倉位，各自 10 單一起強平）；"
         f"S 每一層用每層U×{pct(GD_XMUL.get('S', 1))}（保證金；例 每層U 1U＝S 每層 2U）；合約每個帳戶第一層 {gd_alev_txt()}（o1111o～o5555o）；1X 的帳戶每一層都 1X，其他後面拉到跟第一層同一個強平價的最大倍數（最高 {pct(GD_LCAP)}X；算不出來＝跟前一層一樣，例 D45～D50＝D44）\n"
+        f"　{gd_lmul_txt()}\n"                                  # v20.5.6（1111 2026-12-22 畫面）：L 每個帳戶的倍數
         f"　每一個 bot（o1111o～o6666o）都可以下 LSD，單都放在 {GD_XACCT[0]}～{GD_XACCT[-1]}；同一個幣只能在一個 bot 下\n"
         "　原點：有 L＝現價下方埋伏點% 掛 💰L00 現貨買，成交價＝🟡原點；沒有 L＝/run 那一刻的現價直接當原點。原點到 /stop 都不動\n"
         "　掛單：一組最多 3 張：現價下面最近一格（沒有持倉的）💰現貨買、🈴做多；現價上面最近一格 🈴做空；跟著價格換格；一律限價（post-only）\n"
