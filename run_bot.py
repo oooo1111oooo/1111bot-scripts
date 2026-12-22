@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.5.4"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.5.5"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -1343,6 +1343,7 @@ GD_NX      = {"L": 50, "U": 20, "S": 50, "D": 50}   # v20.2.14（1111 2026-12-04
 SP_FEE_IN  = Decimal("0.08")   # 現貨 maker（限價買進）0.08%
 SP_FEE_OUT = Decimal("0.10")   # 現貨 taker（市價賣出）0.10%
 GD_DIRS    = "LSUD"           # v16.0（1111 2026-10-19）：L、S、U、D；v18.0：D＝原點下面的合約做多 D01～D33
+GD_DIRS_RUN = "LSD"           # v20.5.5（1111 2026-12-22「取消/run參數U,只剩下LDS3個方向」）：/run 只能打 L、S、D（裡面還是 LSUD，舊存檔、/stop 照樣認得 U）
 # v18.0（1111 2026-10-20 Excel＋畫面）：新策略
 #   現貨 L01～L33＝原點 −1.5% 起每 3%（GD_SP_OFF）、U01～U33＝原點 +3% 起每 3%（v18.3，跟 S 同價）；L00＝原點；全部在下 /runt 的帳戶。
 #   合約 S01～S33（做空，原點 +3%…+99%）、D01～D33（做多，原點 −3%…−99%）：每 11 層一個帳戶（GD_XACCT）：
@@ -1693,7 +1694,7 @@ def gd_nab(x):
 def gd_acct_txt():
     """v20.2.14：每個方向用到哪幾個帳戶（說明用）：L、S、D o1111o～o5555o；U o1111o～o2222o。"""
     gs = {}
-    for x in "LSDU":
+    for x in GD_DIRS_RUN:                                  # v20.5.5：U 取消（L、S、D o1111o～o5555o）
         gs.setdefault(gd_nab(x), []).append(x)
     return "；".join(f"{'、'.join(xs)} {GD_XACCT[0]}～{GD_XACCT[n - 1]}" for n, xs in gs.items())
 
@@ -2521,8 +2522,9 @@ def gd_status_lines(G, now, det=True):
     ▶️ 下面 `現價 0.7990🛜 | S01|D12|L12`（掛著單的層，價格由高到低）／沒有掛單 `現價 0.7990🛜 | 掛單🈳`。"""
     ps = gd_held(G)
     pxs = gd_pxs(G)
-    L = [f"📣{'持倉' if ps else '埋伏'} {gd_M(G).tag}{gd_head(G)}", f"▶️{gd_md(G['t_run'])}起|{rn_hold(now - G['t_run'])}",   # v16.1（1111）：開始→起
-         ] + (["🚦停止中(不掛單,到出場結束)"] if G.get("stop") else gd_xtxt(G)) \
+    # v20.5.5（1111 2026-12-22 畫面）：標題拿掉方向（📣持倉 STRKUSDT 1U），▶️ 下面一行一種狀態（gd_dir_lines）
+    L = [f"📣{'持倉' if ps else '埋伏'} {gd_M(G).tag}{G['sym']} {gd_prm(G)}", f"▶️{gd_md(G['t_run'])}起|{rn_hold(now - G['t_run'])}",   # v16.1（1111）：開始→起
+         ] + gd_dir_lines(G) \
         + ([] if G["has"]["L"] and (gd_on(G, "L") or gd_l00_row(G)) else [gd_org_txt(G)])   # v20.2.0：L 停了、L00 也出場了 → 留原點那一行
     # v18.0：拿掉 🈴D層在 o2222o 執行；v18.5 停止中；v20.0.3（1111 2026-10-27 畫面）：有 L 拿掉 🩵原點 那一行（L00 那一列後面 🩵 就是原點）；沒有 L 沒有 L00 那一列，留著
     rows = [(p["ent"], 0 if p["kind"] == "sw" else 1, "pos", p) for p in ps]
@@ -2647,11 +2649,23 @@ def gd_xrun(G):
     return "".join(x for x in (G.get("xdir") or "") if x not in done)
 
 
-def gd_xtxt(G):
-    """v20.2.0（1111 2026-11-15 畫面）：/status 標題下面：🚦S 停止中(不再掛單,持倉跑到出場為止)／🛑S 已停止。
-    v20.4.6（1111 2026-12-08 畫面「改」）：🚦S 停止中(不掛單,到出場結束)（整個幣停止中那一行一起改）。"""
-    run, done = gd_xrun(G), G.get("xdone") or ""
-    return ([f"🚦{run} 停止中(不掛單,到出場結束)"] if run else []) + ([f"🛑{done} 已停止"] if done else [])
+def gd_dir_lines(G):
+    """v20.5.5（1111 2026-12-22 畫面，🛑→🚫、🏁→🔴）：/status 標題下面，每個方向的狀態一行一種（方向照 L、S、U、D 的順序）：
+    ✅下單中 LD／🚦停止中 S(不掛單,到出場結束)／🚫已停止 S／沒有任何方向在下單＝🔴全部出場後策略結束。
+    整個幣停止中（G["stop"]）：還有持倉的方向＝停止中，沒有持倉的＝已停止。
+    （取代 v20.2.0～v20.4.6 的 🚦S 停止中(不掛單,到出場結束)／🛑S 已停止、整個幣 🚦停止中(不掛單,到出場結束)；那時標題還寫方向）"""
+    dirs = [x for x in GD_DIRS if G["has"].get(x)]
+    done = G.get("xdone") or ""
+    if G.get("stop"):
+        held = {gd_ldir(p["kind"], p["k"]) for p in gd_held(G)}
+        on, run = [], [x for x in dirs if x in held]
+        dn = [x for x in dirs if x not in held]
+    else:
+        on = [x for x in dirs if gd_on(G, x)]
+        run = [x for x in dirs if x in gd_xrun(G)]
+        dn = [x for x in dirs if x in done]
+    return (([f"✅下單中 {''.join(on)}"] if on else []) + ([f"🚦停止中 {''.join(run)}(不掛單,到出場結束)"] if run else [])
+            + ([f"🚫已停止 {''.join(dn)}"] if dn else []) + ([] if on else ["🔴全部出場後策略結束"]))
 
 
 def gd_l00_row(G):
@@ -2867,9 +2881,10 @@ def gd_why_lines(recs):
     rows = []
     for nm, f in kinds:
         rs = [r for r in recs if f(r)]
-        rows.append((nm, [len(rs)] + [sum(1 for r in rs if (r.get("nm") or "?")[0] == x) for x in "LSUD"]))
+        rows.append((nm, [len(rs)] + [sum(1 for r in rs if (r.get("nm") or "?")[0] == x) for x in GD_DIRS_RUN]))
     # v18.4.2（1111 2026-10-22 畫面）：拿掉空格、不補對齊空白（太長 TG 會換行）：設定SL33|L層4|S層20|U層9|D層0
-    return [f"{nm}{v[0]}|" + "|".join(f"{x}層{v[i + 1]}" for i, x in enumerate("LSUD")) for nm, v in rows]
+    # v20.5.5（1111 2026-12-22 畫面）：U 取消 → 設定SL33|L層4|S層20|D層0
+    return [f"{nm}{v[0]}|" + "|".join(f"{x}層{v[i + 1]}" for i, x in enumerate(GD_DIRS_RUN)) for nm, v in rows]
 
 def gd_book(G):
     """v20.1.3：這一組每個帳戶 → 合約持倉（S 空單、L＝D 多單）、現貨持倉、委託（掛單）張數。"""
@@ -5765,23 +5780,22 @@ async def rg_recover(app):
 # ---------- /runt、/stoprunt（v19.0：/run、/stop 共用同一套，gd_cmd、gd_stop_cmd 帶 M） ----------
 GD_ASK = ("📝 請輸入 /runt 參數(直接打參數,不用打 /runt)\n"         # v20.0：每一個 bot 都可以下 LSUD（單都放在 o1111o～o5555o）
           "幣種 方向 每層U 埋伏點%\n"
-          "例:SUIUSDT LSUD 5U 0.1%\n方向:L、S、U、D 任意組合(LSUD 全部、LSU、S、D…)\n"
+          "例:SUIUSDT LSD 5U 0.1%\n方向:L、S、D 任意組合(LSD 全部、LS、S、D…)\n"   # v20.5.5（1111 2026-12-22 畫面）：U 取消
           f" L＝💰現貨 L00～L{gd_n('L'):02d}(原點和原點下面)\n"
-          f" U＝💰現貨 U01～U{gd_n('U'):02d}(原點上面)\n"
           f" S＝🈴做空 S01～S{gd_n('S'):02d}(原點上面)\n"
           f" D＝🈴做多 D01～D{gd_n('D'):02d}(原點下面)\n"
-          f"L、U、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%(D 跟 L 同價),S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
+          f"L、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%(D 跟 L 同價),S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
           f"每 {GD_BLK} 層一個帳戶({gd_acct_txt()}),合約每個帳戶第一層 {gd_alev_txt()}(1X＝每層 1X,其他後面同一個強平價;槓桿不用打);S 每層用每層U×{pct(GD_XMUL.get('S', 1))}\n"
           "同一個幣種一組(幣種數量不限;同一個幣只能在一個 bot 下)\n"
           "進行中的幣改每層U:幣種 每層U(例 SUIUSDT 3U)\n"
           "每層U 要加 U,埋伏點要加 %")
-GD_HINT = "SUIUSDT LSUD 5U 0.1%"
+GD_HINT = "SUIUSDT LSD 5U 0.1%"
 GD_RETRY = f"請重新輸入 /runt 參數:\n幣種 方向 每層U 埋伏點%\n例:{GD_HINT}"
 
 GD_STOP_ASK = ["📝 請輸入要停止的幣種和方向",              # v20.2.0（1111 2026-11-15 畫面）：方向一定要打
                "例:SUIUSDT S(只停 S)",
-               "   SUIUSDT LSUD(四個方向全停)",
-               "   all LSUD(全部幣種全停)",
+               "   SUIUSDT LSD(三個方向全停)",                # v20.5.5：U 取消
+               "   all LSD(全部幣種全停)",
                "停止＝撤掉那個方向的掛單、不再掛新單;持倉照規則跑到出場為止(BOT 不平倉)"]
 GD_STOP_RETRY = "請重新輸入要停止的幣種和方向(例 SUIUSDT S)"
 GD_STOP_HINT = "SUIUSDT S"
@@ -5798,8 +5812,8 @@ def gd_parse(a):
     if not p["sym"].endswith("USDT") or len(p["sym"]) <= 4:
         return None, f"幣種格式錯誤:{a[0]}(例 SUIUSDT)"
     d = a[1].upper()
-    if not d or any(x not in GD_DIRS for x in d) or len(set(d)) != len(d):
-        return None, f"方向只能 L、S、U、D 的組合,每個字母最多一次(例 LSUD、LSU、S、D;收到 {a[1]})"
+    if not d or any(x not in GD_DIRS_RUN for x in d) or len(set(d)) != len(d):   # v20.5.5：U 取消
+        return None, f"方向只能 L、S、D 的組合,每個字母最多一次(例 LSD、LS、S、D;收到 {a[1]})"
     p["dir"] = d
     m = re.fullmatch(r"(\d+(?:\.\d+)?)[uU]", a[2])
     if not m:
@@ -6052,12 +6066,12 @@ async def gd_stop_cmd(u, c, M):
     w = a[0].strip().upper()
     ex = "all" if w == "ALL" else w
     if len(a) == 1:                                        # v20.2.0（1111 2026-11-15）：方向一定要打，沒打不停
-        await retry("\n".join([f"{E.WARN} 要打方向", f"例:/{M.stop} {ex} S(只停 S)", f"   /{M.stop} {ex} LSUD(四個方向全停)"])); return
+        await retry("\n".join([f"{E.WARN} 要打方向", f"例:/{M.stop} {ex} S(只停 S)", f"   /{M.stop} {ex} LSD(三個方向全停)"])); return
     if len(a) != 2:
         await retry(f"{E.WARN} 只要打幣種和方向(例 /{M.stop} {ex} S;收到{len(a)}個參數)"); return
     d = a[1].strip().upper()
     if any(x not in GD_DIRS for x in d) or len(set(d)) != len(d):
-        await retry(f"{E.WARN} 方向只能 L、S、U、D 的組合,每個字母最多一次(例 S、LSUD;收到 {a[1]})"); return
+        await retry(f"{E.WARN} 方向只能 L、S、D 的組合,每個字母最多一次(例 S、LSD;收到 {a[1]})"); return   # v20.5.5：說明拿掉 U（舊的 U 照樣停得掉）
     if w == "ALL":
         gs = [G for G in sorted(GS.values(), key=lambda G: G["sym"]) if any(x in G["dir"] for x in d)]
         if not gs:
@@ -6277,7 +6291,7 @@ async def cmd_coins(u, c):
             H = {"amt": Decimal(1), "fee": fee, "mmr": RN_MMR.get(sw["iid"]) if sw else None,
                  "sp": dict(sp) if sp else None, "sw": dict(sw) if sw else None}
             mins = {}
-            for x in "LUSD":
+            for x in GD_DIRS_RUN:                          # v20.5.5：U 取消
                 if H[gd_side_kd(x)] is None:
                     mins[x] = "沒有現貨" if x in "LU" else "沒有合約"
                 else:
@@ -6292,13 +6306,13 @@ async def cmd_coins(u, c):
             rows.append((f"{sym}|查詢失敗", None))
     num = lambda v: v[0].isdigit()                         # 數字才對齊（沒有現貨、不行 照原樣）
     pad = {}
-    for c in ("LD", "US"):                                 # 左欄 L、D 一起對齊；右欄 U、S 一起對齊
+    for c in ("LS", "D"):                                  # v20.5.5（1111 2026-12-22 畫面）：左欄 L、S 一起對齊；右欄 D
         vs = [m[x] for _, m in rows if m for x in c if num(m[x])]
         pad.update(zip(vs, rn_pad(vs)))
     cell = lambda m, x: f"{x}{gd_n(x)}層{pad.get(m[x], m[x]) if num(m[x]) else m[x]}"   # v20.2.14：U 20 層，L、S、D 50 層
     pages, cur = [], []                                    # ② 每個幣種：三行一組，幣種之間空一行（太長才分頁，一組不切開）
     for head, m in rows:
-        b = [head] + ([f"{cell(m, 'L')} | {cell(m, 'U')}", f"{cell(m, 'D')} | {cell(m, 'S')}"] if m else [])
+        b = [head] + ([f"{cell(m, 'L')} | {cell(m, 'D')}", cell(m, "S")] if m else [])   # v20.5.5：L | D、S（U 取消）
         if cur and sum(len(x) + 1 for x in cur + b) + 1 > TG_LIM:
             pages.append(cur); cur = []
         cur += ([""] if cur else []) + b
@@ -6607,19 +6621,19 @@ async def cmd_amp(u, c):
 
 async def cmd_menu(u, c):
     """/menu 說明。v17.0（1111 2026-10-19）：舊 /run、/stop、接續帳戶拿掉；/runt 照實盤規則。v18.0：新策略。"""
-    arm = f"最高毛利率 >做多(L、U、D){GD_LONG_ARM:.2f}%／做空(S){RN_ARM:.2f}% 第一次設 SL/TP："
+    arm = f"最高毛利率 >做多(L、D){GD_LONG_ARM:.2f}%／做空(S){RN_ARM:.2f}% 第一次設 SL/TP："   # v20.5.5：U 取消
     await reply(u, f"{E.BOT} OKX原K｜{ACCT} {VERSION}\n使用說明\n{RT_SEP}\n"
         f"/status all｜幣種 現況（一定要打；沒打＝等你輸入 {ST_SEC} 秒）：all＝最上面資金（每個帳戶一段）＋全部幣種；幣種＝只看那個幣（例 /status STRKUSDT、/status STRK）；"
         "後面加 details＝每一層、累計每一格的明細（例 /status all details）；沒加＝現價後面寫掛著單的層（沒有＝掛單🈳）\n"
         "/summary 本日戰報（總表＋分幣種）；每天 00:00 自動發前一天的\n"
         "/run 幣種 方向 每層U 埋伏點%（OKX 真的下單）：固定原點隱形網格＝💰現貨做多＋🈴合約做空、做多\n"
-        f"　方向：L、S、U、D 任意組合。L＝💰現貨 L00～L{gd_n('L'):02d}（原點和原點下面）、U＝💰現貨 U01～U{gd_n('U'):02d}（原點上面）、"
+        f"　方向：L、S、D 任意組合。L＝💰現貨 L00～L{gd_n('L'):02d}（原點和原點下面）、"   # v20.5.5（1111 2026-12-22）：U 取消
         f"S＝🈴做空 S01～S{gd_n('S'):02d}（原點上面）、D＝🈴做多 D01～D{gd_n('D'):02d}（原點下面）；"
-        f"v20.0 L、U、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%（D 跟 L 同價）、S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
-        f"　每 {GD_BLK} 層一個帳戶：" + "｜".join(f"{a} {b * GD_BLK + 1:02d}～{(b + 1) * GD_BLK:02d}" + "".join(f"（沒有 {x}）" for x in "LUSD" if b >= gd_nab(x)) for b, a in enumerate(GD_XACCT))
+        f"L、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%（D 跟 L 同價）、S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
+        f"　每 {GD_BLK} 層一個帳戶：" + "｜".join(f"{a} {b * GD_BLK + 1:02d}～{(b + 1) * GD_BLK:02d}" + "".join(f"（沒有 {x}）" for x in GD_DIRS_RUN if b >= gd_nab(x)) for b, a in enumerate(GD_XACCT))
         + "（L00 在第一個帳戶；雙向持倉＋逐倉：每個帳戶的 S、D 各自一個倉位，各自 10 單一起強平）；"
         f"S 每一層用每層U×{pct(GD_XMUL.get('S', 1))}（保證金；例 每層U 1U＝S 每層 2U）；合約每個帳戶第一層 {gd_alev_txt()}（o1111o～o5555o）；1X 的帳戶每一層都 1X，其他後面拉到跟第一層同一個強平價的最大倍數（最高 {pct(GD_LCAP)}X；算不出來＝跟前一層一樣，例 D45～D50＝D44）\n"
-        f"　每一個 bot（o1111o～o6666o）都可以下 LSUD，單都放在 {GD_XACCT[0]}～{GD_XACCT[-1]}；同一個幣只能在一個 bot 下\n"
+        f"　每一個 bot（o1111o～o6666o）都可以下 LSD，單都放在 {GD_XACCT[0]}～{GD_XACCT[-1]}；同一個幣只能在一個 bot 下\n"
         "　原點：有 L＝現價下方埋伏點% 掛 💰L00 現貨買，成交價＝🟡原點；沒有 L＝/run 那一刻的現價直接當原點。原點到 /stop 都不動\n"
         "　掛單：一組最多 3 張：現價下面最近一格（沒有持倉的）💰現貨買、🈴做多；現價上面最近一格 🈴做空；跟著價格換格；一律限價（post-only）\n"
         f"　出場：每一層各自：{arm}SL＝距離現價−{RN_SL_DIST:.2f}%、TP＝距離現價+{RN_TP_FIRST:.2f}%（做空相反）；"
@@ -6633,11 +6647,11 @@ async def cmd_menu(u, c):
         "手續費照帳戶費率、現貨買進從幣扣（零頭留在帳戶）；成交、出場、手續費、資金費、強平價都查 OKX；"
         "合約 OKX 槓桿設成每個帳戶最高那一層、成交後保證金補到每層U（強平價＝設計）；SL/TP＝每一單一張 OKX OCO（移動＝改單）；"
         f"SL/TP 改單照 OKX 額度（每 {pct(GD_AMEND_WIN)} 秒 {GD_AMEND_N} 次，每個帳戶的現貨一份、永續一份），超過時離現價最近的先改\n"
-        "　例：/run SUIUSDT LSUD 5U 0.1%、/run SUIUSDT LSU 5U 0.1%、/run SUIUSDT LU 5U 0.1%\n"
+        "　例：/run SUIUSDT LSD 5U 0.1%、/run SUIUSDT LS 5U 0.1%\n"
         "　v18.4 改每層U（進行中的幣）：/run 幣種 每層U（例 /run WLDUSDT 3U）：原點、槓桿、強平價不動；抱著的單照原本的金額；掛單撤掉換成新的金額；之後新掛的都用新的\n"
-        "/stop 幣種 方向｜all 方向　停止策略（方向一定要打，例 /stop SUIUSDT S＝只停 S、其他方向照跑；SUIUSDT LSUD＝全停）："
+        "/stop 幣種 方向｜all 方向　停止策略（方向一定要打，例 /stop SUIUSDT S＝只停 S、其他方向照跑；SUIUSDT LSD＝全停）："
         "撤掉那個方向的掛單、不再掛新單；持倉照規則（SL/TP 照常移動）跑到出場為止，出場完通知；剩下的方向全停＝策略結束（BOT 不平倉）\n"
-        f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、資產＝OKX 總資產估值、可用、佔用、未實現(幾幣種)、資金帳戶(有錢才列)、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|U|D|S＝每一層都下得了的最少每層U×層數（S 每層U×2），L 含 L00） ③恐懼貪婪指數＋美債10年|30年殖利率（近28天，一天一行）\n"
+        f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、資產＝OKX 總資產估值、可用、佔用、未實現(幾幣種)、資金帳戶(有錢才列)、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|D|S＝每一層都下得了的最少每層U×層數（S 每層U×2），L 含 L00） ③恐懼貪婪指數＋美債10年|30年殖利率（近28天，一天一行）\n"
         f"/amp 週期　振幅分析：週期 {'/'.join(AMP_TF)}，一次 {AMP_N} 根K線，照 /coins 的幣種一個一頁\n"
         "/vps VPS 狀況：CPU、限速、記憶體、硬碟；每個帳戶的 CPU、記憶體、WS 斷線、價格延遲\n"
         "/check 健檢｜/check api｜/check log\n"
