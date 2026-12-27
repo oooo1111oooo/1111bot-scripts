@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.5.7"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.5.8"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -1366,7 +1366,7 @@ GD_BLK     = 10                                    # v20.0：一個帳戶 10 層
 GD_UP1X    = {"STRKUSDT"}                               # v20.5.0（1111 2026-12-08「只針對STRKUSDT來修改, 讓我先測試一個月」）：合約低於 1X 的層多買 1 次（張數往上取）→ 不低於 1X，保證金照實際倉位
 GD_UP1X_ALL = True                                         # v20.5.7（1111 2026-12-27「D層和S層...補到整張...沒問題就直接改腳本」）：全部幣種都多買 1 次（不只 STRK）；False＝只有 GD_UP1X 裡的幣
 GD_LMUL_L  = tuple(Decimal(x) for x in ("1", "2", "3", "4", "5"))   # v20.5.6（1111 2026-12-22「L00~L10 x1, L11~L20 x2, L21~L30 x3, L31~L40 x4, L41~L50 x5」）：L 每個帳戶（每 10 層）用每層U 的幾倍
-GD_XMUL    = {"S": Decimal("2")}                     # v20.4.0（1111 2026-12-07「S的所有50層,都用參數的2倍金額去交易」）：S 每一層＝每層U×2（保證金；倉位＝保證金×槓桿）
+GD_XMUL    = {"S": Decimal("2"), "D": Decimal("2")}   # v20.4.0（1111 2026-12-07「S的所有50層,都用參數的2倍金額去交易」）：S 每一層＝每層U×2（保證金；倉位＝保證金×槓桿）；v20.5.8（1111 2026-12-27「D層的每層保證金也和S層一樣,改成每層U × 2」）：D 也是
 GD_ALEVX   = {"S": (Decimal("1"), Decimal("1"), Decimal("1.5"), Decimal("1.5"), Decimal("1.5")),
               "D": (Decimal("1"), Decimal("1.5"), Decimal("1.7"), Decimal("2"), Decimal("2.5"))}
 #   v20.3.0（1111 2026-12-07 Excel「策略2_20261207.xlsx」最後版本）：合約每個帳戶第一層的槓桿（o1111o～o5555o）：
@@ -1598,12 +1598,17 @@ def gd_up1x(G):
 
 def gd_lmul(kd, k):
     """v20.4.0：這一層用每層U 的幾倍（S＝GD_XMUL["S"]＝2，其他＝1）。
-    v20.5.6：L（現貨 L00～L50）照帳戶：L00～L10 ×1、L11～L20 ×2、L21～L30 ×3、L31～L40 ×4、L41～L50 ×5（GD_LMUL_L）；D、U 還是 ×1。"""
-    if kd == "sw" and k > 0:
-        return GD_XMUL.get("S", Decimal(1))
+    v20.5.6：L（現貨 L00～L50）照帳戶：L00～L10 ×1、L11～L20 ×2、L21～L30 ×3、L31～L40 ×4、L41～L50 ×5（GD_LMUL_L）；U ×1。
+    v20.5.8：D 也是 ×2（GD_XMUL["D"]）。"""
+    if kd == "sw":
+        return GD_XMUL.get("S" if k > 0 else "D", Decimal(1))   # v20.5.8：D 也照 GD_XMUL（×2）
     if kd == "sp" and k <= 0:
         return GD_LMUL_L[min(gd_blk(k), len(GD_LMUL_L) - 1)]
     return Decimal(1)
+
+def gd_xmul_txt():
+    """v20.5.8：合約用 ×2 的方向（S、D；GD_XMUL 一樣的那幾個）→ 「S、D」。"""
+    return "、".join(x for x in "SD" if GD_XMUL.get(x, Decimal(1)) == GD_XMUL.get("S", Decimal(1)))
 
 def gd_lmul_txt():
     """v20.5.6（1111 2026-12-22 畫面）：L 每層U 倍數:L00～L10×1|L11～L20×2|L21～L30×3|L31～L40×4|L41～L50×5"""
@@ -1620,9 +1625,15 @@ def gd_la(G, kd, k, amt=None):
     return (G["amt"] if amt is None else amt) * gd_lmul(kd, k)
 
 def gd_xs_txt(G, amt):
-    """v20.4.0：改每層U 的畫面：有 S、S 用 2 倍 → 「(S 12U)」，沒有＝空的。"""
-    mu = gd_lmul("sw", 1)
-    return f"(S {pct(amt * mu)}U)" if G["has"].get("S") and mu != 1 else ""
+    """v20.4.0：改每層U 的畫面：有 S、S 用 2 倍 → 「(S 12U)」，沒有＝空的。
+    v20.5.8（1111 2026-12-27 畫面）：D 也 ×2 → 「(S、D 4U)」（倍數一樣的寫在一起；只有其中一個方向＝只寫那個）。"""
+    xs = [x for x in "SD" if G["has"].get(x) and gd_lmul("sw", 1 if x == "S" else -1) != 1]
+    if not xs:
+        return ""
+    gs = {}
+    for x in xs:
+        gs.setdefault(gd_lmul("sw", 1 if x == "S" else -1), []).append(x)
+    return "(" + "|".join(f"{'、'.join(v)} {pct(amt * m)}U" for m, v in gs.items()) + ")"
 
 def gd_size(G, kd, k, lp, o=None, amt=None):
     """v17.0：這一格照 OKX 單位往下取的數量。現貨：q＝每層U÷價格（數量單位往下取），買得到（≥最小數量）而且扣完手續費還賣得掉才算 ok；
@@ -5806,7 +5817,7 @@ GD_ASK = ("📝 請輸入 /runt 參數(直接打參數,不用打 /runt)\n"      
           f" S＝🈴做空 S01～S{gd_n('S'):02d}(原點上面)\n"
           f" D＝🈴做多 D01～D{gd_n('D'):02d}(原點下面)\n"
           f"L、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%(D 跟 L 同價),S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
-          f"每 {GD_BLK} 層一個帳戶({gd_acct_txt()}),合約每個帳戶第一層 {gd_alev_txt()}(1X＝每層 1X,其他後面同一個強平價;槓桿不用打);S 每層用每層U×{pct(GD_XMUL.get('S', 1))}\n"
+          f"每 {GD_BLK} 層一個帳戶({gd_acct_txt()}),合約每個帳戶第一層 {gd_alev_txt()}(1X＝每層 1X,其他後面同一個強平價;槓桿不用打);{gd_xmul_txt()} 每層用每層U×{pct(GD_XMUL.get('S', 1))}\n"   # v20.5.8：S、D
           f"{gd_lmul_txt()}\n"                                  # v20.5.6（1111 2026-12-22 畫面）
           "同一個幣種一組(幣種數量不限;同一個幣只能在一個 bot 下)\n"
           "進行中的幣改每層U:幣種 每層U(例 SUIUSDT 3U)\n"
@@ -6654,7 +6665,7 @@ async def cmd_menu(u, c):
         f"L、D 離原點 {pct(GD_SP_OFF)}% 起每 {pct(GD_STEP)}%（D 跟 L 同價）、S {pct(GD_STEP)}% 起每 {pct(GD_STEP)}%\n"
         f"　每 {GD_BLK} 層一個帳戶：" + "｜".join(f"{a} {b * GD_BLK + 1:02d}～{(b + 1) * GD_BLK:02d}" + "".join(f"（沒有 {x}）" for x in GD_DIRS_RUN if b >= gd_nab(x)) for b, a in enumerate(GD_XACCT))
         + "（L00 在第一個帳戶；雙向持倉＋逐倉：每個帳戶的 S、D 各自一個倉位，各自 10 單一起強平）；"
-        f"S 每一層用每層U×{pct(GD_XMUL.get('S', 1))}（保證金；例 每層U 1U＝S 每層 2U）；合約每個帳戶第一層 {gd_alev_txt()}（o1111o～o5555o）；1X 的帳戶每一層都 1X，其他後面拉到跟第一層同一個強平價的最大倍數（最高 {pct(GD_LCAP)}X；算不出來＝跟前一層一樣，例 D45～D50＝D44）\n"
+        f"{gd_xmul_txt()} 每一層用每層U×{pct(GD_XMUL.get('S', 1))}（保證金；例 每層U 1U＝{gd_xmul_txt()} 每層 {pct(GD_XMUL.get('S', 1))}U）；合約每個帳戶第一層 {gd_alev_txt()}（o1111o～o5555o）；1X 的帳戶每一層都 1X，其他後面拉到跟第一層同一個強平價的最大倍數（最高 {pct(GD_LCAP)}X；算不出來＝跟前一層一樣，例 D45～D50＝D44）\n"
         f"　{gd_lmul_txt()}\n"                                  # v20.5.6（1111 2026-12-22 畫面）：L 每個帳戶的倍數
         f"　每一個 bot（o1111o～o6666o）都可以下 LSD，單都放在 {GD_XACCT[0]}～{GD_XACCT[-1]}；同一個幣只能在一個 bot 下\n"
         "　原點：有 L＝現價下方埋伏點% 掛 💰L00 現貨買，成交價＝🟡原點；沒有 L＝/run 那一刻的現價直接當原點。原點到 /stop 都不動\n"
@@ -6674,7 +6685,7 @@ async def cmd_menu(u, c):
         "　v18.4 改每層U（進行中的幣）：/run 幣種 每層U（例 /run WLDUSDT 3U）：原點、槓桿、強平價不動；抱著的單照原本的金額；掛單撤掉換成新的金額；之後新掛的都用新的\n"
         "/stop 幣種 方向｜all 方向　停止策略（方向一定要打，例 /stop SUIUSDT S＝只停 S、其他方向照跑；SUIUSDT LSD＝全停）："
         "撤掉那個方向的掛單、不再掛新單；持倉照規則（SL/TP 照常移動）跑到出場為止，出場完通知；剩下的方向全停＝策略結束（BOT 不平倉）\n"
-        f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、資產＝OKX 總資產估值、可用、佔用、未實現(幾幣種)、資金帳戶(有錢才列)、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|D|S＝每一層都下得了的最少每層U×層數（S 每層U×2），L 含 L00） ③恐懼貪婪指數＋美債10年|30年殖利率（近28天，一天一行）\n"
+        f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、資產＝OKX 總資產估值、可用、佔用、未實現(幾幣種)、資金帳戶(有錢才列)、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|D|S＝每一層都下得了的最少每層U×層數（{gd_xmul_txt()} 每層U×{pct(GD_XMUL.get('S', 1))}），L 含 L00） ③恐懼貪婪指數＋美債10年|30年殖利率（近28天，一天一行）\n"
         f"/amp 週期　振幅分析：週期 {'/'.join(AMP_TF)}，一次 {AMP_N} 根K線，照 /coins 的幣種一個一頁\n"
         "/vps VPS 狀況：CPU、限速、記憶體、硬碟；每個帳戶的 CPU、記憶體、WS 斷線、價格延遲\n"
         "/check 健檢｜/check api｜/check log\n"
