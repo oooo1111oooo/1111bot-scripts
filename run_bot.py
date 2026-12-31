@@ -107,7 +107,7 @@ def _peak_in_window(k, win=2.0):
 TF_SEC = {"1m": 60, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "30m": 1800}
 
 
-VERSION = "v20.5.8"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
+VERSION = "v20.5.9"     # 腳本版本號：回報問題時請附上（/status 最後一行顯示）
 BASE = "https://www.okx.com"
 # v15.2（2026-10-18）：連 OKX 一律走 IPv4（固定 IP 13.159.58.20，搬主機也不變）。10/15 換 Lightsail 主機後 IPv6 換了一個新的，
 #   OKX API Key 綁的是舊的 IPv4＋IPv6 → 走到 IPv6 的私有查詢（/coins 交易帳戶、實盤 /run）被 OKX 擋。公開資料不檢查 IP，所以價格、K 線照常。
@@ -4092,6 +4092,13 @@ RG_SPOT_GAP  = 3        # 每 3 秒對帳一次 OKX 現貨餘額（手動賣掉�
 RG_MG_TOL    = Decimal("0.02")    # 保證金差 0.02U 以內不調
 RG_MG_PCT    = Decimal("0.005")   #           或差 0.5% 以內不調
 RG_MG_GAP    = 1.0      # 同一個倉位調保證金最少隔 1 秒（而且一定用調整之後才查到的 OKX 數字）
+RG_MW_STEP   = (Decimal("20"), Decimal("15"), Decimal("10"))   # v20.5.9（1111 2026-12-31「改成從20%開始通知吧」）：空單離強平 ≤20%、15%、10% 各提醒一次，要不要補 1111 決定
+RG_MW_AUTO   = Decimal("5")       # v20.5.9（1111「如果沒補, 改成剩下5%就自動補」）：離強平 ≤5% 還沒補 → BOT 自動補
+RG_MW_TGT    = Decimal("200")     # v20.5.9（1111「可以補到200%」）：補到 OKX 預估強平價＝原點 +200%（一個帳戶一個帳戶補）
+RG_MW_RESET  = Decimal("25")      # 離強平回到 25% 以上（例：補完、價格跌回來）→ 提醒重新算（不會在 20% 上下來回一直通知）
+RG_MW_POOR   = 1800               # 5% 以內可用不夠：同一個帳戶 30 分鐘最多通知一次（夠了馬上自動補）
+RG_MW_RETRY  = 2.0                # 自動補被 OKX 拒絕 → 2 秒後再試
+RG_MW_WAIT   = 30                 # 補完等 OKX 新的強平價最多 30 秒（查不到照樣通知）
 RG_ACX_WAIT  = 3.0      # 條件單不是 BOT 撤的：合約先等 3 秒（多半是倉位被平掉／強平，OKX 自己撤的 → 對帳會先處理）才算「被取消」
 RG_ACX_WAIT_SP = 8.0    #                    現貨等 8 秒（現貨餘額 3 秒對帳一次、要連續兩次）
 RG_SOFT = {"51277", "51278", "51279", "51280", "51281", "51282", "51283"}   # 觸發價跟現價方向不對 → 下一拍重算
@@ -5175,6 +5182,8 @@ def rg_mg_check(G, acct, side, now):
     if abs(diff) < max(RG_MG_TOL, tgt * RG_MG_PCT) or tgt <= 0:
         return
     add = diff > 0
+    if not add and side == "S":                            # v20.5.9（1111 2026-12-31）：空單只補不退（1111 手動補、/margin 補的保證金留著＝強平價更遠；出場時 OKX 照比例退回可用）
+        return
     if not add:                                            # v20.3.0：最多只退到 OKX 槓桿要的保證金（倉位÷OKX 槓桿；1X 的帳戶部分出場後常見）
         lv = rg_D(x.get("lever")) if x.get("lever") not in (None, "") else Decimal(0)
         if lv > 0 and x.get("avg"):
@@ -5210,6 +5219,186 @@ def rg_mg_check(G, acct, side, now):
             g["busy"], g["done_t"] = False, time.time()
             rg_fdq(acct)
     rt_bg(go())
+
+
+# ---------- v20.5.9（1111 2026-12-31）：空單補保證金（離強平 20%、15%、10% 提醒、/margin 補，5% 自動補；補到原點 +200%） ----------
+def rg_mw_info(G, acct):
+    """這個帳戶空單的 OKX 數字：離強平 %（現價、標記價格比較近強平的那個）、補到強平價＝原點 +200% 要多少 U。
+    要補的錢用 OKX 自己的強平價反推：強平價＝(均價×顆數＋保證金)÷(顆數×f) → f 照 OKX，補 E 之後強平價＝目標。沒有倉位／查不到＝None。"""
+    if not G.get("sw") or not G.get("org"):
+        return None
+    key = rg_pkey(acct, "S")
+    x = (G.get("okpos") or {}).get(key) or {}
+    if not x.get("sz") or not x.get("liq") or not x.get("avg") or x.get("margin") is None:
+        return None
+    px = [v for v in (gd_pxs(G).get("sw"), x.get("mark")) if v]
+    if not px:
+        return None
+    ref = max(px)
+    q = x["sz"] * (G["sw"].get("ctval") or Decimal(1))
+    base = x["avg"] * q + x["margin"]
+    f = base / (x["liq"] * q)
+    tgt = G["org"]["px"] * (1 + RG_MW_TGT / 100)
+    need = (tgt * q * f - base).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+    ps = [p for p in G["pos"] if not p["out"] and p["kind"] == "sw" and p["acct"] == acct and p["side"] == "S"]
+    return {"key": key, "x": x, "px": ref, "dist": (x["liq"] / ref - 1) * 100, "need": need if need > RG_MG_TOL else Decimal(0),
+            "tgt": tgt, "ps": ps, "t": x["t"]}
+
+def rg_mw_head(G, acct, I):
+    ks = sorted(p["k"] for p in I["ps"]) or gd_blk_ks("S", GD_XACCT.index(acct))
+    rng = gd_nm("sw", ks[0]) + (f"～{gd_nm('sw', ks[-1])}" if len(ks) > 1 else "")
+    return f"{gd_M(G).tag}{G['sym']} {rng}{GD_MK['sw']}({acct})"
+
+def rg_mw_opc(G, px):
+    """離原點 %：+129.1%。"""
+    v = ((px / G["org"]["px"] - 1) * 100).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    return f"{'+' if v >= 0 else '-'}{abs(v)}%"
+
+def rg_mw_av(acct):
+    """帳戶可用（OKX USDT 可用，rg_bal_task 每 10 秒讀；沒讀過＝None）。"""
+    return (FD.get(acct) or {}).get("avail")
+
+def rg_mw_warn_lines(G, acct, I, s):
+    """提醒（離強平 ≤20%、15%、10%）：要不要補 1111 決定（點 /margin_幣種_帳戶）。"""
+    x, av = I["x"], rg_mw_av(acct)
+    left = [st for st in RG_MW_STEP if st < s]
+    L = [f"{E.WARN}{rg_mw_head(G, acct, I)} 離強平 {I['dist']:.2f}%", "",
+         f"現價 {gd_q(G, 'sw', I['px'])}|強平價 {gd_q(G, 'sw', x['liq'])}(原點 {rg_mw_opc(G, x['liq'])})"]
+    if I["need"] <= 0:
+        return L + [f"已經到原點 +{pct(RG_MW_TGT)}% 以上,BOT 不再自動補", "要不要再補請你決定", "要補請在 OKX App 補(BOT 不會退)", "", f"時間:{hhmmss()}"]
+    L += [f"補 {I['need']}U → 強平價到原點 +{pct(RG_MW_TGT)}%({gd_q(G, 'sw', I['tgt'])})",
+          f"離強平 {I['dist']:.2f}% → {(I['tgt'] / I['px'] - 1) * 100:.2f}%"]
+    if av is None:
+        L.append("帳戶可用 查詢中")
+    else:
+        L.append(f"帳戶可用 {av:.2f}U" if av >= I["need"] else f"帳戶可用 {av:.2f}U 不夠補 {I['need']}U,請先轉 USDT 到 {acct}")
+    return L + ["", f"要補請點 /margin_{G['sym']}_{acct}",
+                "不補不用理會" + (f";到 {'、'.join(f'{pct(st)}%' for st in left)} 會再提醒" if left else ""),
+                f"到 {pct(RG_MW_AUTO)}% 你還沒補,BOT 自動補", "", f"時間:{hhmmss()}"]
+
+def rg_mw_done_lines(G, acct, I, dn):
+    """補好了（等 OKX 新的強平價查到才發；I＝補完之後的 OKX 數字，None＝30 秒還查不到）。"""
+    why = "你點了 /margin" if dn["why"] == "tap" else f"離強平 {pct(RG_MW_AUTO)}% 以內,你還沒補,BOT 自動補"
+    L = [f"🛟補保證金 {rg_mw_head(G, acct, I or dn['I'])}", "", why, f"補 {dn['amt']}U → 強平價到原點 +{pct(RG_MW_TGT)}%"]
+    if I:
+        L += [f"強平價 {gd_q(G, 'sw', dn['liq'])} → {gd_q(G, 'sw', I['x']['liq'])}",
+              f"離強平 {dn['dist']:.2f}% → {I['dist']:.2f}%",
+              f"保證金 {dn['mg']:.2f}U → {I['x']['margin']:.2f}U"]
+    else:
+        L += [f"強平價 {gd_q(G, 'sw', dn['liq'])} → OKX 還查不到,請看 /status"]
+    if dn.get("av") is not None:
+        av2 = rg_mw_av(acct)
+        if av2 is None or (FD.get(acct) or {}).get("t", 0) <= dn["t"]:
+            av2 = dn["av"] - dn["amt"]
+        L.append(f"帳戶可用 {dn['av']:.2f}U → {av2:.2f}U")
+    return L + ["", f"時間:{hhmmss()}"]
+
+def rg_mw_poor_lines(G, acct, I, av):
+    """5% 以內、可用不夠（BOT 沒有補）。"""
+    return [f"{E.WARN}{rg_mw_head(G, acct, I)} 要補保證金", "",
+            f"離強平 {I['dist']:.2f}%({pct(RG_MW_AUTO)}%以內)", f"要補 {I['need']}U 才到原點 +{pct(RG_MW_TGT)}%",
+            f"帳戶可用 {av:.2f}U 不夠,BOT 沒有補", f"請轉 USDT 到 {acct},夠了 BOT 會自己補", "", f"時間:{hhmmss()}"]
+
+def rg_mw_go(G, acct, I, why, now):
+    """補保證金到原點 +200%（I＝rg_mw_info；why＝tap 1111 點的／auto 5% 自動）。補完等 OKX 查到新的強平價才通知（rg_mw_check）。
+    跟 rg_mg_check 用同一個 busy／done_t（不會同時調、調完一定用之後才查到的 OKX 數字）。"""
+    key, amt = I["key"], I["need"]
+    g = G.setdefault("mg", {}).setdefault(key, {})
+    mw = G.setdefault("mw", {}).setdefault(key, {})
+    g.update(busy=True, t=now)
+    old = {"liq": I["x"]["liq"], "dist": I["dist"], "mg": I["x"]["margin"], "av": rg_mw_av(acct), "amt": amt, "why": why, "I": I}
+    iid = G["sw"]["iid"]
+
+    async def go():
+        try:
+            r = await api("POST", "/api/v5/account/position/margin-balance",
+                          {"instId": iid, "posSide": rg_ps("S"), "type": "add", "amt": rg_s(amt)}, acct=acct)
+            sc = rg_sc(r)
+            rg_ev("margin", G, key=key, type="add", amt=amt, mw=why, dist=I["dist"], okx=I["x"]["margin"], sCode=sc, sMsg=rg_msg(r))
+            if str(r.get("code")) == "0" and sc in ("0", "None"):
+                mw["done"] = dict(old, t=time.time())
+                mw.pop("fail_t", None)
+                print(f"[run] 補保證金 {G['sym']} {key} +{amt}U({why},離強平 {I['dist']:.2f}%)")
+            else:
+                mw["fail_t"] = time.time()
+                rg_warn(G, f"mw{key}", f"{acct} 空單 補保證金 {amt}U 被 OKX 拒絕 sCode={sc} {rg_msg(r)}".strip()
+                        + (f"\nBOT {pct(RG_MW_RETRY)} 秒後再試" if why == "auto" else "\n請再點一次 /margin_" + f"{G['sym']}_{acct}"))
+        except Exception as e:
+            print("[run] mw fail", G["sym"], type(e).__name__, e)
+            mw["fail_t"] = time.time()
+        finally:
+            g["busy"], g["done_t"] = False, time.time()
+            rg_fdq(acct)
+    rt_bg(go())
+
+def rg_mw_check(G, acct, now):
+    """每次對帳（OKX 倉位跟 BOT 對得上）：空單離強平 ≤20%、15%、10% 各提醒一次（回到 25% 以上重新算）；≤5% 還沒補＝自動補到原點 +200%；
+    已經到 +200%＝只通知；可用不夠＝不補、30 分鐘最多通知一次。"""
+    key = rg_pkey(acct, "S")
+    mw = G.setdefault("mw", {}).setdefault(key, {})
+    g = (G.get("mg") or {}).get(key) or {}
+    I = rg_mw_info(G, acct)
+    dn = mw.get("done")
+    if dn:
+        if (I and I["t"] > dn["t"] and not g.get("busy")) or now - dn["t"] > RG_MW_WAIT:
+            mw.pop("done", None)
+            mw["n"] = None
+            rg_say(G, "\n".join(rg_mw_done_lines(G, acct, I if I and I["t"] > dn["t"] else None, dn)))
+        return
+    if not I or g.get("busy") or any(p.get("x_pend") for p in I["ps"]):
+        return
+    d = I["dist"]
+    if d > RG_MW_RESET:
+        mw["n"] = None
+        return
+    if d <= RG_MW_AUTO and I["need"] > 0:
+        av = rg_mw_av(acct)
+        if av is not None and av < I["need"]:
+            if now - mw.get("poor_t", 0) >= RG_MW_POOR:
+                mw["poor_t"] = now
+                rg_say(G, "\n".join(rg_mw_poor_lines(G, acct, I, av)))
+            return
+        if now - mw.get("fail_t", 0) >= RG_MW_RETRY:
+            rg_mw_go(G, acct, I, "auto", now)
+        return
+    st = [s for s in RG_MW_STEP + (RG_MW_AUTO,) if d <= s]
+    if not st:
+        return
+    s = min(st)
+    if mw.get("n") is not None and s >= mw["n"]:
+        return
+    mw["n"] = s
+    rg_say(G, "\n".join(rg_mw_warn_lines(G, acct, I, s)))
+
+async def cmd_margin(u, c):
+    """v20.5.9 /margin_幣種_帳戶（提醒裡點的）、/margin 幣種 帳戶：那個帳戶的空單補保證金到原點 +200%（要不要補 1111 決定；隨時都可以點）。"""
+    t = re.sub(r"@\S+", "", (u.message.text or "")).strip()
+    a = [x for x in re.split(r"[_\s]+", t)[1:] if x]
+    use = f"{E.WARN} 點提醒裡的 /margin_幣種_帳戶\n或打 /margin STRKUSDT o1111o(那個帳戶的空單補到強平價＝原點 +{pct(RG_MW_TGT)}%)"
+    if len(a) != 2:
+        await reply(u, use); return
+    sym, acct = a[0].upper(), a[1].lower()
+    if not sym.endswith("USDT"):
+        sym += "USDT"
+    G = GREAL.D.get(sym)
+    if acct not in GD_XACCT:
+        await reply(u, f"{E.WARN} 帳戶只能 {'、'.join(GD_XACCT)}(收到 {a[1]})"); return
+    if not G or G.get("done"):
+        await reply(u, f"{E.WARN} {sym} 沒有在跑 /run"); return
+    I = rg_mw_info(G, acct)
+    if not I:
+        await reply(u, f"{E.WARN} {sym} {acct} 沒有空單(或 OKX 還查不到強平價)"); return
+    key = I["key"]
+    if ((G.get("mg") or {}).get(key) or {}).get("busy") or ((G.get("mw") or {}).get(key) or {}).get("done"):
+        await reply(u, f"{E.WARN} {sym} {acct} 空單正在調保證金,請幾秒後再看"); return
+    if I["need"] <= 0:
+        await reply(u, f"{E.BOT} {sym} {acct} 空單強平價 {gd_q(G, 'sw', I['x']['liq'])}(原點 {rg_mw_opc(G, I['x']['liq'])})"
+                       f"已經在原點 +{pct(RG_MW_TGT)}% 以上,不用補"); return
+    av = rg_mw_av(acct)
+    if av is not None and av < I["need"]:
+        await reply(u, f"{E.WARN} {acct} 帳戶可用 {av:.2f}U 不夠補 {I['need']}U,請先轉 USDT 到 {acct}"); return
+    rg_mw_go(G, acct, I, "tap", time.time())
+
 
 async def rg_spot_check(G, now, accts, spb=None):
     """每 3 秒：每個帳戶的 OKX 現貨餘額（v20.0：現貨也分 5 個帳戶；/status 官方均價用 OKX 平均成本）；
@@ -5305,6 +5494,8 @@ async def rg_sync_group(G, P, now, spb=None, full=True):
                     rg_pos_sync(G, a, side, x, A["t"])
                     if await rg_mis_swap(G, a, side, A, now):
                         rg_mg_check(G, a, side, now)
+                        if side == "S":
+                            rg_mw_check(G, a, now)         # v20.5.9：空單離強平 20%、15%、10% 提醒，5% 自動補
                 except Exception as e:
                     rg_err(G, "pos", e)
         try:
@@ -6683,6 +6874,9 @@ async def cmd_menu(u, c):
         f"SL/TP 改單照 OKX 額度（每 {pct(GD_AMEND_WIN)} 秒 {GD_AMEND_N} 次，每個帳戶的現貨一份、永續一份），超過時離現價最近的先改\n"
         "　例：/run SUIUSDT LSD 5U 0.1%、/run SUIUSDT LS 5U 0.1%\n"
         "　v18.4 改每層U（進行中的幣）：/run 幣種 每層U（例 /run WLDUSDT 3U）：原點、槓桿、強平價不動；抱著的單照原本的金額；掛單撤掉換成新的金額；之後新掛的都用新的\n"
+        f"/margin 幣種 帳戶　空單補保證金到強平價＝原點 +{pct(RG_MW_TGT)}%（例 /margin STRKUSDT o1111o；提醒裡直接點 /margin_STRKUSDT_o1111o）："
+        f"空單離強平（現價、標記價格比較近強平的那個）≤{'%、'.join(pct(x) for x in RG_MW_STEP)}% 各提醒一次，要不要補你決定；≤{pct(RG_MW_AUTO)}% 還沒補＝BOT 自動補；"
+        f"已經到原點 +{pct(RG_MW_TGT)}%＝不再自動補；可用不夠＝不補、通知你轉錢；空單的保證金 BOT 只補不退\n"
         "/stop 幣種 方向｜all 方向　停止策略（方向一定要打，例 /stop SUIUSDT S＝只停 S、其他方向照跑；SUIUSDT LSD＝全停）："
         "撤掉那個方向的掛單、不再掛新單；持倉照規則（SL/TP 照常移動）跑到出場為止，出場完通知；剩下的方向全停＝策略結束（BOT 不平倉）\n"
         f"/coins 分 3 則：①帳戶（{'、'.join(GD_XACCT)}；o6666o 多列自己）（帳戶模式、持倉模式、資產＝OKX 總資產估值、可用、佔用、未實現(幾幣種)、資金帳戶(有錢才列)、費率） ②每個幣種（現價、現貨最少幾顆、最大槓桿、合約最小、{GD_N}層預算 L|D|S＝每一層都下得了的最少每層U×層數（{gd_xmul_txt()} 每層U×{pct(GD_XMUL.get('S', 1))}），L 含 L00） ③恐懼貪婪指數＋美債10年|30年殖利率（近28天，一天一行）\n"
@@ -6864,6 +7058,7 @@ def main():
                     ("amp", cmd_amp),                                         # v11.1：/amp 加回；v15.1：/gap、/timeframe 拿掉
                     ("coins", cmd_coins), ("vps", cmd_vps)]:            # v13.9：/vps
         app.add_handler(CommandHandler(cmd, fn))
+    app.add_handler(MessageHandler(filters.Regex(r"(?i)^/margin(?:[_\s@]|$)"), cmd_margin))   # v20.5.9：/margin_STRKUSDT_o1111o（提醒裡點的）、/margin STRKUSDT o1111o
     app.add_handler(MessageHandler(filters.COMMAND, cmd_unknown))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.UpdateType.MESSAGE, on_text))   # v7.5：直接打參數
     app.run_polling()
